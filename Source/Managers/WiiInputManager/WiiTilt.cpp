@@ -28,10 +28,20 @@ namespace
 
 WiiTilt::WiiTilt()
 {
+    m_Sensitivity = 1.0f;
     m_Filtered = false;
     m_X = m_Y = 0.0f;
     m_Z = 1.0f;
     Recenter();
+}
+
+void WiiTilt::SetSensitivity(float sensitivity)
+{
+    if (sensitivity < 0.1f)
+        sensitivity = 0.1f;
+    else if (sensitivity > 2.0f)
+        sensitivity = 2.0f;
+    m_Sensitivity = sensitivity;
 }
 
 void WiiTilt::Recenter()
@@ -45,7 +55,7 @@ void WiiTilt::Recenter()
 
 float WiiTilt::Push(float degrees)
 {
-    const float amount = (fabsf(degrees) - kDeadZone) / (kFullTilt - kDeadZone);
+    const float amount = (fabsf(degrees * m_Sensitivity) - kDeadZone) / (kFullTilt - kDeadZone);
     if (amount <= 0.0f)
         return 0.0f;
     const float push = amount < 1.0f ? amount : 1.0f;

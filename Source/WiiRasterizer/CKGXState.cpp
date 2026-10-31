@@ -312,14 +312,21 @@ void CKGXRasterizerContext::ApplyLights()
     {
         const CKLightData &light = m_Lights[i];
         GXLightObj object;
+        // The spot fields are only written for point/spot lights.  Clear the
+        // whole object so the GP never sees stack junk in the unused fields.
+        memset(&object, 0, sizeof(object));
         GX_InitLightColor(&object, ToGXColor(light.Diffuse));
 
         if (light.Type == VX_LIGHTDIREC || light.Type == VX_LIGHTPARA)
         {
-            // A light infinitely far away along the reverse of its direction.
+            // A point far away along the reverse of its direction.  The old
+            // 1e18 position overflowed the GP's light arithmetic on hardware;
+            // 1e6 is far enough to behave as a directional light.
             guVector direction;
             TransformDirection(view, light.Direction, direction);
-            GX_InitLightPos(&object, -direction.x * 1.0e18f, -direction.y * 1.0e18f, -direction.z * 1.0e18f);
+            GX_InitLightPos(&object, -direction.x * 1.0e6f, -direction.y * 1.0e6f, -direction.z * 1.0e6f);
+            GX_InitLightDir(&object, direction.x, direction.y, direction.z);
+            GX_InitLightSpot(&object, 90.0f, GX_SP_COS2);
             GX_InitLightAttn(&object, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f);
         }
         else
@@ -360,6 +367,9 @@ void CKGXRasterizerContext::ApplyLights()
             }
             else
             {
+                // Point lights have no spot direction; a wide default cone
+                // keeps the spot attenuation function from blacking them.
+                GX_InitLightSpot(&object, 90.0f, GX_SP_COS2);
                 GX_InitLightAttn(&object, 1.0f, 0.0f, 0.0f, k0, k1, k2);
             }
         }
@@ -395,6 +405,7 @@ void CKGXRasterizerContext::ApplyChannels(const VertexSource &source, CKBOOL pre
 
     ApplyLights();
     u8 lightMask = 0;
+    bool spotAttenuation = false;
     VxColor lightAmbient(0.0f, 0.0f, 0.0f, 0.0f);
     for (int i = 0; i < CKRST_MAX_LIGHTS; ++i)
     {
@@ -404,6 +415,8 @@ void CKGXRasterizerContext::ApplyChannels(const VertexSource &source, CKBOOL pre
         lightAmbient.r += m_Lights[i].Ambient.r;
         lightAmbient.g += m_Lights[i].Ambient.g;
         lightAmbient.b += m_Lights[i].Ambient.b;
+        if (m_Lights[i].Type != VX_LIGHTDIREC && m_Lights[i].Type != VX_LIGHTPARA)
+            spotAttenuation = true;
     }
 
     const CKBOOL diffuseFromVertex = vertexColor && m_RenderStates[VXRENDERSTATE_COLORVERTEX] &&
@@ -425,14 +438,14 @@ void CKGXRasterizerContext::ApplyChannels(const VertexSource &source, CKBOOL pre
     const GXColor material = ToGXColor(m_Material.Diffuse);
     const GXColor ambientColor = ToGXColor(ambient);
     const u8 key[16] = {2, (u8)(diffuseFromVertex ? 1 : 0), lightMask, material.r, material.g, material.b, material.a,
-                        ambientColor.r, ambientColor.g, ambientColor.b, ambientColor.a};
+                        ambientColor.r, ambientColor.g, ambientColor.b, ambientColor.a, (u8)(spotAttenuation ? 1 : 0)};
     if (m_Applied.ChannelsValid && memcmp(m_Applied.ChannelKey, key, sizeof(key)) == 0)
         return;
     memcpy(m_Applied.ChannelKey, key, sizeof(key));
     m_Applied.ChannelsValid = true;
     GX_SetNumChans(1);
     GX_SetChanCtrl(GX_COLOR0, GX_ENABLE, GX_SRC_REG, diffuseFromVertex ? GX_SRC_VTX : GX_SRC_REG, lightMask,
-                   GX_DF_CLAMP, GX_AF_SPOT);
+                   GX_DF_CLAMP, spotAttenuation ? GX_AF_SPOT : GX_AF_NONE);
     GX_SetChanCtrl(GX_ALPHA0, GX_DISABLE, GX_SRC_REG, diffuseFromVertex ? GX_SRC_VTX : GX_SRC_REG,
                    GX_LIGHTNULL, GX_DF_NONE, GX_AF_NONE);
     GX_SetChanMatColor(GX_COLOR0A0, material);

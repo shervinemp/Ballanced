@@ -458,7 +458,12 @@ extern "C" void VxWiiInvalidateDirectoryCache(void) {
 }
 
 XString VxGetTempPath() {
+    // The game data can live on a read-only NTFS volume, but Virtools extracts
+    // embedded files and temporary data through this path.  Keep it on the
+    // writable SD card instead of beside the game data.
     XString path = VxApplicationDirectory();
+    if (strncmp(path.CStr(), "sd:", 3) != 0 && strncmp(path.CStr(), "usb:", 4) != 0)
+        path = "sd:/apps/ballance/";
     path << "Temp/";
     mkdir(path.CStr(), 0777);
     return path;
@@ -685,10 +690,14 @@ XBOOL VxGetUserConfigPath(const char *appName, char *path, size_t pathSize) {
     return TRUE;
 }
 
-// Homebrew keeps its settings next to the executable on the SD card.
+// Homebrew keeps its settings next to the executable on the SD card.  When the
+// game data is on a read-only NTFS volume, the registry/configuration files
+// must still go to the writable card.
 XBOOL VxGetUserConfigPath(const char *appName, XString &path) {
     (void)appName;
     path = VxApplicationDirectory();
+    if (strncmp(path.CStr(), "sd:", 3) != 0 && strncmp(path.CStr(), "usb:", 4) != 0)
+        path = "sd:/apps/ballance/";
     return path.Length() > 0;
 }
 

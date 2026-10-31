@@ -65,11 +65,17 @@ private:
 
     void Execute(const Command &command, WiiGamePlayer &player);
 
+    // A capture needs the renderer to be idle; when it is not, the picture is
+    // taken on one of the next frames instead of being lost.
+    bool SaveShot(WiiGamePlayer &player, const char *name);
+
     XClassArray<Command> m_Commands;
     int m_Next;
     int m_Remaining; // Frames left of the current timed command, -1 before it starts
     XString m_Folder;
     wiiphysicsshapes::Stats m_Shapes; // At "report start"
+    XString m_PendingShot;
+    int m_PendingFrames;
 };
 
 #endif // AUTOPLAYSCRIPT_H

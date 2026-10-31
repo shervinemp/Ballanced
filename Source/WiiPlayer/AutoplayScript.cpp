@@ -105,7 +105,7 @@ namespace
     }
 }
 
-AutoplayScript::AutoplayScript() : m_Next(0), m_Remaining(-1)
+AutoplayScript::AutoplayScript() : m_Next(0), m_Remaining(-1), m_PendingFrames(0)
 {
     memset(&m_Shapes, 0, sizeof(m_Shapes));
 }
@@ -130,6 +130,13 @@ bool AutoplayScript::Load(const char *path, CKContext *context)
     while (fgets(line, sizeof(line), file))
     {
         ++lineNumber;
+        if (!strchr(line, '\n') && !feof(file))
+        {
+            // A line too long for the buffer: its rest is not another command.
+            for (int c = fgetc(file); c != '\n' && c != EOF; c = fgetc(file))
+            {
+            }
+        }
         char *comment = strchr(line, '#');
         if (comment)
             *comment = '\0';
@@ -161,6 +168,7 @@ bool AutoplayScript::Load(const char *path, CKContext *context)
         {
             command.Kind = WAIT_PLAY;
             command.Frames = argument ? atoi(argument) : 60 * 60;
+            valid = command.Frames > 0;
         }
         else if (strcasecmp(word, "report") == 0 && argument)
         {
@@ -221,6 +229,18 @@ bool AutoplayScript::Load(const char *path, CKContext *context)
 
 void AutoplayScript::Update(WiiGamePlayer &player)
 {
+    // A picture that could not be taken yet (the renderer was busy) is
+    // retried before anything else.
+    if (!m_PendingShot.IsEmpty())
+    {
+        if (SaveShot(player, m_PendingShot.CStr()))
+            m_PendingShot.Empty();
+        else if (--m_PendingFrames <= 0)
+        {
+            CLogger::Get().Error("Autoplay: cannot save %s", m_PendingShot.CStr());
+            m_PendingShot.Empty();
+        }
+    }
     while (IsActive())
     {
         const Command &command = m_Commands[m_Next];
@@ -245,6 +265,33 @@ void AutoplayScript::Update(WiiGamePlayer &player)
         ++m_Next;
     }
     wiiautoplay::SetKeys(NULL);
+}
+
+// Takes the picture of the back buffer and writes it as a TGA file. False
+// when the renderer was busy and the picture could not be taken.
+bool AutoplayScript::SaveShot(WiiGamePlayer &player, const char *name)
+{
+    CKRenderContext *context = player.GetRenderContext();
+    if (!context)
+        return false;
+    VxImageDescEx image;
+    image.Image = NULL;
+    const int size = context->DumpToMemory(NULL, VXBUFFER_BACKBUFFER, image);
+    if (size <= 0)
+        return false;
+    XArray<CKBYTE> pixels;
+    pixels.Resize(size);
+    image.Image = pixels.Begin();
+    if (context->DumpToMemory(NULL, VXBUFFER_BACKBUFFER, image) <= 0)
+        return false;
+    const XString path = utils::JoinPath(m_Folder.CStr(), name);
+    if (!SaveTga(path.CStr(), image))
+    {
+        CLogger::Get().Error("Autoplay: cannot write %s", path.CStr());
+        return false;
+    }
+    CLogger::Get().Info("Autoplay: saved %s", path.CStr());
+    return true;
 }
 
 void AutoplayScript::Execute(const Command &command, WiiGamePlayer &player)
@@ -275,21 +322,12 @@ void AutoplayScript::Execute(const Command &command, WiiGamePlayer &player)
     }
     case SHOT:
     {
-        CKRenderContext *context = player.GetRenderContext();
-        VxImageDescEx image;
-        image.Image = NULL;
-        const int size = context ? context->DumpToMemory(NULL, VXBUFFER_BACKBUFFER, image) : 0;
-        const XString path = utils::JoinPath(m_Folder.CStr(), command.Text.CStr());
-        bool ok = false;
-        if (size > 0)
+        if (!SaveShot(player, command.Text.CStr()))
         {
-            XArray<CKBYTE> pixels;
-            pixels.Resize(size);
-            image.Image = pixels.Begin();
-            ok = context->DumpToMemory(NULL, VXBUFFER_BACKBUFFER, image) > 0 && SaveTga(path.CStr(), image);
+            // The renderer was busy: try again on one of the next frames.
+            m_PendingShot = command.Text;
+            m_PendingFrames = 120;
         }
-        if (!ok)
-            CLogger::Get().Error("Autoplay: cannot save %s", path.CStr());
         break;
     }
     case LOG:

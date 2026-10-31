@@ -18,9 +18,10 @@
  * Wii controllers are presented as a virtual keyboard and mouse:
  *
  *   Wii Remote held sideways   tilt = arrows (WiiTilt), D-Pad left/right =
- *                              Shift + arrow (turn the view), D-Pad up = Space
- *                              (overhead camera), D-Pad down = take the hold as
- *                              level, 1 = Shift, 2 = Space, + = Esc, A = Enter
+ *                              Shift + arrow (turn the view), D-Pad up or A =
+ *                              Space (overhead camera), D-Pad down = take the
+ *                              hold as level, 2 = Enter (OK), 1 = Esc (Cancel),
+ *                              B = Shift, + = Esc
  *   Wii Remote pointing        pointer = mouse, A = click while the game reads the
  *                              mouse buttons (Enter otherwise and off screen),
  *                              B = Esc, D-Pad = arrows

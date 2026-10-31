@@ -1,0 +1,13 @@
+diff --git a/src/CKFile.cpp b/src/CKFile.cpp
+index 0717beb..c167835 100644
+--- a/src/CKFile.cpp
++++ b/src/CKFile.cpp
+@@ -827,6 +827,8 @@ CKERROR CKFile::ReadFileData(CKBufferParser **ParserPtr) {
+                     const size_t filePathSize = (size_t)temp.Length() + (size_t)fileName.Length() + 2;
+                     char *filePath = new char[filePathSize];
+                     const XBOOL hasFilePath = VxMakePath(filePath, filePathSize, temp.Str(), fileName.Str());
++                    if (hasFilePath)
++                        VxCreateFileTree(filePath);
+                     if (!hasFilePath || !parser->ExtractFile(filePath, fileSize))
+                         parser->Skip(fileSize);
+                     delete[] filePath;

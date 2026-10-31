@@ -31,6 +31,15 @@ namespace wiisystem
     // Folder holding base.cmo and the game data, with a trailing '/'.
     const char *GetGamePath();
 
+    // The NTFS partitions mounted besides FAT ones, for the log; empty when
+    // there are none.
+    const char *GetStorageReport();
+
+    // The messages libntfs logged while mounting, for the log and error screen;
+    // empty when nothing was reported.  The Wii port can fail a mount without
+    // setting errno, so this is often the only account of the failure.
+    const char *GetNtfsLog();
+
     // Set by the console buttons or the HOME menu; the main loop polls it.
     QuitAction GetQuitRequest();
     void RequestQuit(QuitAction action);
@@ -56,6 +65,14 @@ namespace wiisystem
     // unless Player.ini turns them off. The input manager reads it every frame.
     bool GetTiltControls();
     void SetTiltControls(bool enabled);
+    // Tilt response multiplier (0.1 to 2.0, default 0.7).
+    float GetTiltSensitivity();
+    void SetTiltSensitivity(float sensitivity);
+
+    // Pre-recorded index streams.  On when the rasterizer is allowed to use
+    // GX display lists; Player.ini can turn them off for diagnosis.
+    bool GetDisplayLists();
+    void SetDisplayLists(bool enabled);
 
     // Frame timing: the rasterizer adds how long each frame waited for the GPU
     // to finish and for the TV's vertical blank; the player takes the totals.
@@ -65,6 +82,12 @@ namespace wiisystem
     // Heap bytes in use, and bytes the heap can still hand out (free blocks
     // plus the unclaimed part of the memory arenas it grows into).
     void GetMemoryStatus(u32 *used, u32 *available);
+
+    // Optional one-line diagnostics from the rasterizer and other console
+    // services. The player installs a callback that writes them to Player.log.
+    typedef void (*TraceCallback)(const char *message);
+    void SetTraceCallback(TraceCallback callback);
+    void Trace(const char *format, ...);
 
     // On-screen pointer the rasterizer draws over the game while the game
     // shows its cursor and a Wii Remote points at the screen.

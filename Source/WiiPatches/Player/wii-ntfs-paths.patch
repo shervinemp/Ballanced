@@ -1,0 +1,65 @@
+diff --git a/src/GameConfig.cpp b/src/GameConfig.cpp
+index 2fac744..0089985 100644
+--- a/src/GameConfig.cpp
++++ b/src/GameConfig.cpp
+@@ -88,7 +88,7 @@ static XString GetDefaultRootPath(const char *basePath)
+ {
+     XString cmoPath = utils::ResolvePathAgainstBase(basePath, DefaultPaths[eCmoPath], false);
+     if (!cmoPath.IsEmpty() && utils::FileOrDirectoryExists(cmoPath.CStr()))
+-        return ".\\";
++        return utils::WithTrailingPathSeparator(basePath);
+     return utils::WithTrailingPathSeparator(DefaultPaths[eRootPath]);
+ }
+ 
+diff --git a/src/Utils.cpp b/src/Utils.cpp
+index 8e75530..aa3559c 100644
+--- a/src/Utils.cpp
++++ b/src/Utils.cpp
+@@ -18,6 +18,7 @@
+ #define INVALID_FILE_ATTRIBUTES ((DWORD)-1)
+ #endif
+ #else
++#include <dirent.h>
+ #include <errno.h>
+ #include <limits.h>
+ #include <sys/stat.h>
+@@ -141,7 +142,38 @@ namespace utils
+         return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY);
+ #else
+         struct stat st;
+-        return stat(dir, &st) == 0 && S_ISDIR(st.st_mode);
++        if (stat(dir, &st) == 0 && S_ISDIR(st.st_mode))
++            return true;
++
++        // The NTFS device can reject stat() on a directory path that ends in a
++        // separator, and the game config produces paths such as
++        // "ntfs0:/ballance/Sounds/".  opendir() walks the same directory the
++        // path manager will use, so use it as the authoritative fallback.
++        DIR *handle = opendir(dir);
++        if (handle)
++        {
++            closedir(handle);
++            return true;
++        }
++
++        XString trimmed = dir;
++        while (trimmed.Length() > 1)
++        {
++            const char last = trimmed[trimmed.Length() - 1];
++            if (last != '/' && last != '\\')
++                break;
++            trimmed.Cut(trimmed.Length() - 1, 1);
++        }
++        if (strcmp(trimmed.CStr(), dir) != 0)
++        {
++            handle = opendir(trimmed.CStr());
++            if (handle)
++            {
++                closedir(handle);
++                return true;
++            }
++        }
++        return false;
+ #endif
+     }
+ 

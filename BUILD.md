@@ -312,9 +312,11 @@ cmake --build build/wii --target WiiPlayer WiiPlayerTests
 
 This produces `build/wii/Source/WiiPlayer/boot.dol` (the game) and `tests.dol` (the on-console tests).
 
+NTFS support comes from libntfs-wii, the Wii port of NTFS-3G, in the submodule `Source/WiiPlatform/libntfs`. It is licensed under the GPL-2.0, so a `boot.dol` built with it is covered by the GPL too; configure with `-DBALLANCE_WII_NTFS=OFF` for a build that reads FAT only.
+
 ### Installing
 
-`cmake --install build/wii --prefix <SD card root>` writes `boot.dol`, `meta.xml`, `icon.png` and a fallback font to `apps/ballance/`. Copy the game files from your own Ballance installation into the same folder:
+`cmake --install build/wii --prefix <SD card root>` writes `boot.dol`, `meta.xml`, `icon.png`, a fallback font and, with NTFS support, libntfs-wii's license to `apps/ballance/`. Copy the game files from your own Ballance installation into the same folder:
 
 ```
 apps/ballance/
@@ -336,9 +338,15 @@ apps/ballance/
   Wii/Cache/      collision surfaces the game has built (written by the game)
 ```
 
-Start it from the Homebrew Channel. The game runs from the folder `boot.dol` was started from, on an SD card or a USB drive; when the loader passes no path it looks for `apps/ballance/` or `ballance/` on either device. `Player.ini` and `Player.log` are written to that folder, and so are the game's settings and high scores (`Database.tdb`, `registry.ini`).
+Start it from the Homebrew Channel. The game runs from the folder `boot.dol` was started from, on an SD card or a USB drive; when that folder has no `base.cmo`, or the loader passes no path, it looks for `apps/ballance/` or `ballance/` on the SD card, the USB drive and then any NTFS partitions. `Player.ini` and `Player.log` are written to that folder, and so are the game's settings and high scores (`Database.tdb`, `registry.ini`).
 
-Loading a level builds a collision surface for each physical object from its meshes; in Dolphin that was over a third of the game's work while Level 12 loads. The game keeps the surfaces it builds, keyed by the geometry they come from: in memory, so loading a level again after leaving it reuses them, and in `Wii/Cache/PhysicsShapes.dat` and `PhysicsShapes.idx`, which a background thread writes while the game waits for the TV, so the next start can read them instead. A surface is only read when that has been quicker than building it was, judged by how fast the card has read so far: Dolphin reads its SD card at once, a console reads a few megabytes a second, so there the large floors of a level may still be built. The files grow with each level played (Level 12 adds about 5.5 MB; they stop growing at 64 MB), may be deleted while the game is not running, and are started afresh when another build of the game's physics engine finds them. Under `[Wii]` in `Player.ini`, `PhysicsCache` chooses where surfaces are kept (0 nowhere, 1 in memory, 2 in memory and in the files, the default), `PhysicsCacheMemory` how many megabytes of surfaces no object uses stay in memory (8; they give way whenever less than 16 MB are free), and `PhysicsCacheLog = 1` lists each surface in `Player.log` with where it came from and a hash of its structure. `PhysicsCacheVerify = 1` builds every reused surface again and logs any that differ (slow; for checking a build).
+#### Game files on an NTFS drive
+
+The game can also run from an NTFS partition of a USB drive, partitioned MBR or GPT (as Windows does). The Homebrew Channel only starts programs from FAT, so keep `boot.dol`, `meta.xml` and `icon.png` in `apps/ballance/` on a FAT SD card or partition, and put the rest (the game files, `Fonts/` and `Wii/`) in `apps/ballance/` or `ballance/` on the NTFS drive. Names match whatever their case, as on Windows. A hard drive gets a few seconds to spin up when the game cannot find its files at first.
+
+If Windows hibernated the drive (Fast Startup, the default) the game reads it but saves nothing, so settings, high scores and `Player.log` stay as they were: shut Windows down with Shift held, or turn Fast Startup off, before moving the drive over. When it can write it, `Player.log` names the NTFS partitions the game mounted. The collision-surface cache is written to `sd:/apps/ballance/Wii/Cache/` next to `boot.dol`, because the NTFS volume is read-only.
+
+Loading a level builds a collision surface for each physical object from its meshes; in Dolphin that was over a third of the game's work while Level 12 loads. The game keeps the surfaces it builds, keyed by the geometry they come from: in memory, so loading a level again after leaving it reuses them, and in `Wii/Cache/PhysicsShapes.dat` and `PhysicsShapes.idx` (next to `boot.dol` when the game is on NTFS), which a background thread writes while the game waits for the TV, so the next start can read them instead. A surface is only read when that has been quicker than building it was, judged by how fast the card has read so far: Dolphin reads its SD card at once, a console reads a few megabytes a second, so there the large floors of a level may still be built. The files grow with each level played (Level 12 adds about 5.5 MB; they stop growing at 64 MB), may be deleted while the game is not running, and are started afresh when another build of the game's physics engine finds them. Under `[Wii]` in `Player.ini`, `PhysicsCache` chooses where surfaces are kept (0 nowhere, 1 in memory, 2 in memory and in the files, the default), `PhysicsCacheMemory` how many megabytes of surfaces no object uses stay in memory (8; they give way whenever less than 16 MB are free), and `PhysicsCacheLog = 1` lists each surface in `Player.log` with where it came from and a hash of its structure. `PhysicsCacheVerify = 1` builds every reused surface again and logs any that differ (slow; for checking a build).
 
 ### Playing
 
@@ -346,13 +354,13 @@ Loading a level builds a collision surface for each physical object from its mes
 |---|---|---|---|
 | Roll the ball | Tilt | Control Stick | Stick or D-Pad |
 | Turn the view | D-Pad left or right | D-Pad left or right | Hold Y, L or ZL / Y, L or Z and press left or right |
-| Overhead camera | D-Pad up, or 2 | D-Pad up, or C | X, R, ZR / X, R |
+| Overhead camera | D-Pad up, or A | D-Pad up, or C | X, R, ZR / X, R |
 | Take the current hold as level | D-Pad down | | |
-| Confirm | A | A | A |
-| Back, pause | + | + or B | B or + / B or Start |
+| Confirm | 2 | A | A |
+| Back, pause | 1 or + | + or B | B or + / B or Start |
 | Skip the tutorial (first page) | - | - | - / none |
 
-Held sideways on its own, the Wii Remote is the floor the ball rolls on: tip its far edge down to roll forward and its right end down to roll right. Level is however the remote rests when play starts or resumes, so settle into a comfortable hold then; pressing down on the D-Pad, or pausing and resuming with +, takes the way it is held now as level. The first few degrees do nothing, about 20 degrees is full speed, and smaller tilts push more gently. In the menus the D-Pad moves through them as usual. With a Nunchuk, Classic Controller or GameCube controller there is no tilt. `TiltControls = 0` under `[Wii]` in `Player.ini` turns it off for a lone Wii Remote as well; its D-Pad then rolls the ball, and holding 1 while pressing left or right turns the view.
+Held sideways on its own, the Wii Remote is the floor the ball rolls on: tip its far edge down to roll forward and its right end down to roll right. Level is however the remote rests when play starts or resumes, so settle into a comfortable hold then; pressing down on the D-Pad, or pausing and resuming with +, takes the way it is held now as level. The first few degrees do nothing, about 29 degrees is full speed at the default sensitivity, and smaller tilts push more gently. In the menus the D-Pad moves through them as usual. With a Nunchuk, Classic Controller or GameCube controller there is no tilt. `TiltControls = 0` under `[Wii]` in `Player.ini` turns it off for a lone Wii Remote as well; its D-Pad then rolls the ball, and holding B while pressing left or right turns the view. `TiltSensitivity` sets the response from 10 to 200 percent (default 70); lower needs more tilt, higher reacts sooner.
 
 The controllers follow the keys chosen in Options > Controls, including those in a `Database.tdb` brought over from a PC: rolling and the two camera buttons press whatever keys the game has bound, and the D-Pad still moves through the menus.
 
@@ -372,7 +380,14 @@ Every half minute `Player.log` records the frame rate, how each frame splits bet
 
 ### When something goes wrong on the console
 
-`Player.log` next to `boot.dol` records loading errors (for example missing plugin GUIDs) and the periodic frame time and memory figures. If the console stops on an exception screen, note the addresses in the stack trace and look them up in the matching build:
+`Player.log` next to `boot.dol` records loading errors (for example missing plugin GUIDs) and the periodic frame time and memory figures. The `frame N:` lines also show how many draws used GX arrays, direct vertices and display lists. If 3D geometry is missing, put this in `Player.ini` to compare the direct array path without rebuilding:
+
+```ini
+[Wii]
+DisplayLists = 0
+```
+
+If the console stops on an exception screen, note the addresses in the stack trace and look them up in the matching build:
 
 ```bash
 powerpc-eabi-addr2line -f -C -e build/wii/Source/WiiPlayer/boot.elf 0x80123456
@@ -387,7 +402,9 @@ The game can play itself from a script, so a benchmark or a profile repeats the 
 Autoplay = bench.txt
 ```
 
-Each line is a command (`#` starts a comment; the full list is in `Source/WiiPlayer/AutoplayScript.h`). Times are in frames, so loading, however long it takes, does not throw a script out of step. This one profiles the main menu, then starts Level 1, skips the tutorial, turns the view around and rolls the ball:
+A script writes its profiles and pictures beside itself. With game data on a read-only NTFS partition, put the script in a writable folder next to `boot.dol` and use an absolute path, for example `Autoplay = ntfs0:/apps/ballance/profile-level.txt`; otherwise `profile stop` and `shot` cannot create their files.
+
+Each line is a command (`#` starts a comment; the full list is in `Source/WiiPlayer/AutoplayScript.h`). Times are in frames, so loading, however long it takes, does not throw a script out of step. This one profiles the main menu, then starts Level 1, skips the tutorial, turns the view around and rolls the ball. It needs `SkipOpening = 1` under `[Game]` in `Player.ini`: with the opening animation on, the first keys go to the Atari logo and the script never leaves the menu.
 
 ```
 wait 240                       # the main menu is up

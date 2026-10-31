@@ -32,6 +32,7 @@ namespace wiitest
 void RunMemoryTests();
 void RunMathTests();
 void RunRuntimeTests();
+void RunStorageTests();
 void RunChunkTests();
 void RunFileTests(CKContext *context);
 void RunReaderTests();

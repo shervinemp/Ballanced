@@ -526,10 +526,14 @@ void WiiInputManager::PollControllers(CKBYTE wanted[WII_KEYBOARD_SIZE], CKDWORD 
                 const bool padDown = held & WPAD_BUTTON_LEFT;
                 const bool padLeft = held & WPAD_BUTTON_UP;
                 const bool padRight = held & WPAD_BUTTON_DOWN;
-                Press(wanted, DIK_LSHIFT, held & (WPAD_BUTTON_1 | WPAD_BUTTON_B));
-                Press(wanted, DIK_SPACE, held & WPAD_BUTTON_2);
-                Press(wanted, DIK_RETURN, held & WPAD_BUTTON_A);
-                Press(wanted, DIK_ESCAPE, held & WPAD_BUTTON_PLUS);
+                // Sideways, A sits under the right thumb, so it is only the
+                // raised-camera button.  2 and 1 are OK and Cancel; the Wii
+                // tutorial texts say 2 for that reason.  View rotation moves
+                // to B so pressing 1 cannot turn the view by accident.
+                Press(wanted, DIK_LSHIFT, held & WPAD_BUTTON_B);
+                Press(wanted, DIK_SPACE, held & WPAD_BUTTON_A);
+                Press(wanted, DIK_RETURN, held & WPAD_BUTTON_2);
+                Press(wanted, DIK_ESCAPE, held & (WPAD_BUTTON_PLUS | WPAD_BUTTON_1));
                 Press(wanted, DIK_Q, held & WPAD_BUTTON_MINUS);
 
                 // While the game plays, tilt rolls the ball and the D-Pad works
@@ -541,6 +545,7 @@ void WiiInputManager::PollControllers(CKBYTE wanted[WII_KEYBOARD_SIZE], CKDWORD 
                 {
                     if (!m_Tilting[chan] || (down & WPAD_BUTTON_LEFT))
                         m_Tilt[chan].Recenter();
+                    m_Tilt[chan].SetSensitivity(wiisystem::GetTiltSensitivity());
                     int right, forward;
                     m_Tilt[chan].Update(data->gforce.x, data->gforce.y, data->gforce.z, &right, &forward);
                     Camera(wanted, padLeft, padRight, padUp);

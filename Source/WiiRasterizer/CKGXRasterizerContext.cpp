@@ -27,6 +27,21 @@ namespace
     }
 }
 
+// The graphics processor reads attribute arrays with DMA, straight from main
+// memory, and the CPU cache is not coherent with it.  The cache routines only
+// work on whole 32 byte lines, so the range has to be rounded out; a range
+// that is not a multiple of 32 leaves its last line in the cache, and the GP
+// then reads stale vertices.
+void FlushGpuRange(const void *address, size_t size)
+{
+    if (!address || size == 0)
+        return;
+    const u8 *start = (const u8 *)address;
+    const u8 *aligned = (const u8 *)((uintptr_t)start & ~(uintptr_t)31);
+    const size_t length = (size_t)(start - aligned) + size;
+    DCFlushRange((void *)aligned, (u32)((length + 31) & ~(size_t)31));
+}
+
 CKGXRasterizerContext::CKGXRasterizerContext(CKRasterizerDriver *driver)
     : CKRasterizerContext(driver),
       m_Mode(NULL),
@@ -38,7 +53,6 @@ CKGXRasterizerContext::CKGXRasterizerContext(CKRasterizerDriver *driver)
       m_Target(0),
       m_TargetWidth(0),
       m_TargetHeight(0),
-      m_VertexCacheDirty(TRUE),
       m_DisplayListBytes(0),
       m_Staging(NULL),
       m_StagingUsed(0),
@@ -48,7 +62,17 @@ CKGXRasterizerContext::CKGXRasterizerContext(CKRasterizerDriver *driver)
       m_FramePrimitives(0),
       m_FrameClears(0),
       m_FrameTextureUploads(0),
-      m_FrameBufferUploads(0)
+      m_FrameBufferUploads(0),
+      m_Frame3DDraws(0),
+      m_Frame2DDraws(0),
+      m_FrameArrayDraws(0),
+      m_FrameStagedDraws(0),
+      m_FrameDirectDraws(0),
+      m_FrameDisplayListCalls(0),
+      m_FrameIndexedVertices(0),
+      m_Trace3DDraws(0),
+      m_TraceBig3DDraws(0),
+      m_TraceClears(0)
 {
     m_FrameBuffers[0] = m_FrameBuffers[1] = NULL;
     ForgetAppliedState();
@@ -277,6 +301,16 @@ CKBOOL CKGXRasterizerContext::Clear(CKDWORD flags, CKDWORD color, float z, CKDWO
     const CKBOOL clearDepth = (flags & CKRST_CTXCLEAR_DEPTH) != 0;
     if (!clearColor && !clearDepth)
         return TRUE;
+    if (clearDepth && m_TraceClears < 12)
+    {
+        const int width = m_Target ? m_TargetWidth : m_Width;
+        const int height = m_Target ? m_TargetHeight : m_Height;
+        wiisystem::Trace("clear %u: depth=1 color=%d z=%.3f rects=%d target=%dx%d viewport=%d,%d %dx%d",
+                         m_TraceClears, clearColor ? 1 : 0, z, rectCount, width, height,
+                         (int)m_Viewport.ViewX, (int)m_Viewport.ViewY,
+                         (int)m_Viewport.ViewWidth, (int)m_Viewport.ViewHeight);
+        ++m_TraceClears;
+    }
 
     // GX only clears while copying the EFB out, so draw the clear instead.
     const int count = rectCount > 0 ? rectCount : 1;
@@ -395,6 +429,13 @@ CKBOOL CKGXRasterizerContext::BackToFront(CKBOOL vsync)
 
     m_Phase = PHASE_IDLE;
     m_FrameOpen = FALSE;
+    const CKDWORD frameNumber = m_Stats.FrameNumber + 1;
+    if ((frameNumber <= 300 && frameNumber % 30 == 0) || (frameNumber > 300 && frameNumber % 600 == 0))
+        wiisystem::Trace("frame %u: %u calls, %u tris; 3D %u, 2D %u; paths array %u (staged %u), direct %u; "
+                         "display lists %u; indexed %u; display-list bytes %u; uploads tex %u buf %u",
+                         frameNumber, m_FrameDrawCalls, m_FramePrimitives, m_Frame3DDraws, m_Frame2DDraws,
+                         m_FrameArrayDraws, m_FrameStagedDraws, m_FrameDirectDraws,
+                         m_FrameDisplayListCalls, m_FrameIndexedVertices, m_DisplayListBytes, m_FrameTextureUploads, m_FrameBufferUploads);
     ++m_Stats.FrameNumber;
     m_Stats.DrawCalls = m_FrameDrawCalls;
     m_Stats.Primitives = m_FramePrimitives;
@@ -404,6 +445,10 @@ CKBOOL CKGXRasterizerContext::BackToFront(CKBOOL vsync)
     m_Stats.BufferUploads = m_FrameBufferUploads;
     m_FrameDrawCalls = m_FramePrimitives = m_FrameClears = 0;
     m_FrameTextureUploads = m_FrameBufferUploads = 0;
+    m_Frame3DDraws = m_Frame2DDraws = 0;
+    m_FrameArrayDraws = m_FrameStagedDraws = m_FrameDirectDraws = 0;
+    m_FrameDisplayListCalls = 0;
+    m_FrameIndexedVertices = 0;
     return TRUE;
 }
 
@@ -970,10 +1015,9 @@ void CKGXRasterizerContext::StoreVertices(CKGXBuffer &buffer, CKDWORD offset, CK
             const u32 color = *(const u32 *)argb;
             buffer.Colors[i] = (color << 8) | (color >> 24);
         }
-        DCStoreRange(buffer.Colors + first, (end - first) * sizeof(u32));
+        FlushGpuRange(buffer.Colors + first, (size_t)(end - first) * sizeof(u32));
     }
-    DCStoreRange(buffer.Data + offset, size);
-    m_VertexCacheDirty = TRUE;
+    FlushGpuRange(buffer.Data + offset, size);
 }
 
 // After GX_DrawDone: nothing queued reads a resource any more.
@@ -981,10 +1025,7 @@ void CKGXRasterizerContext::GpuIdle()
 {
     // The staging area starts over; the GPU may hold its old vertices.
     if (m_StagingUsed != 0)
-    {
         m_StagingUsed = 0;
-        m_VertexCacheDirty = TRUE;
-    }
     for (int i = 0; i < m_PendingFrees.Size(); ++i)
         ReleaseResource(m_PendingFrees[i]);
     m_PendingFrees.Clear();
@@ -1140,13 +1181,13 @@ void *CKGXRasterizerContext::LockVertexBuffer(CKDWORD vb, CKDWORD startVertex, C
             return NULL;
         }
         memcpy(data, buffer.Data, buffer.Size);
-        DCStoreRange(data, buffer.Size);
+        FlushGpuRange(data, buffer.Size);
         m_PendingBufferFrees.PushBack(buffer.Data);
         buffer.Data = data;
         if (colors)
         {
             memcpy(colors, buffer.Colors, maximum * sizeof(u32));
-            DCStoreRange(colors, maximum * sizeof(u32));
+            FlushGpuRange(colors, maximum * sizeof(u32));
             m_PendingBufferFrees.PushBack(buffer.Colors);
             buffer.Colors = colors;
         }
@@ -1386,15 +1427,26 @@ int CKGXRasterizerContext::CopyToMemoryBuffer(const CKRECT *rect, VXBUFFER_TYPE 
     if (!destination)
         return size;
 
+    // One copy of the whole area into main memory is much faster, but the
+    // texture copy lands in the GPU's tiled texture layout, which needs a
+    // per-tile decode.  Peeking samples the framebuffer directly, so the
+    // picture is exact; every fourth pixel is enough to see the scene and
+    // keeps the number of framebuffer round trips down.
+    const int step = (image.Width >= 320 && image.Height >= 240) ? 4 : 1;
     GX_DrawDone();
-    for (int y = 0; y < image.Height; ++y)
+    for (int y = 0; y < image.Height; y += step)
     {
-        CKDWORD *row = (CKDWORD *)(destination + y * image.BytesPerLine);
-        for (int x = 0; x < image.Width; ++x)
+        for (int x = 0; x < image.Width; x += step)
         {
             GXColor color;
             GX_PeekARGB((u16)(area.left + x), (u16)(area.top + y), &color);
-            row[x] = 0xFF000000u | ((CKDWORD)color.r << 16) | ((CKDWORD)color.g << 8) | color.b;
+            const CKDWORD pixel = 0xFF000000u | ((CKDWORD)color.r << 16) | ((CKDWORD)color.g << 8) | color.b;
+            for (int dy = 0; dy < step && y + dy < image.Height; ++dy)
+            {
+                CKDWORD *row = (CKDWORD *)(destination + (size_t)(y + dy) * image.BytesPerLine);
+                for (int dx = 0; dx < step && x + dx < image.Width; ++dx)
+                    row[x + dx] = pixel;
+            }
         }
     }
     return size;

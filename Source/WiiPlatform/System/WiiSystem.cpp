@@ -1,14 +1,45 @@
 #include "WiiSystem.h"
 
-#include <fat.h>
-#include <wiiuse/wpad.h>
+#include "WiiPartitions.h"
 
+#include <fat.h>
+#include <ogc/usbstorage.h>
+#include <wiiuse/wpad.h>
+#if defined(BALLANCE_WII_NTFS)
+#include <ntfs.h>
+#include <sdcard/wiisd_io.h>
+#endif
+
+#include <errno.h>
 #include <malloc.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+#if defined(BALLANCE_WII_NTFS)
+// libntfs's logging API is not exposed through its public header.
+typedef int (NtfsLogHandler)(const char *function, const char *file, int line,
+                             unsigned int level, void *data, const char *format,
+                             va_list arguments);
+extern "C" void ntfsInit(void);
+extern "C" void ntfs_log_set_handler(NtfsLogHandler *handler);
+extern "C" unsigned int ntfs_log_set_levels(unsigned int levels);
+extern "C" unsigned int ntfs_log_get_levels(void);
+extern "C" int ntfs_log_redirect(const char *function, const char *file, int line,
+                                 unsigned int level, void *data, const char *format, ...);
+
+#define NTFS_LOG_QUIET    (1u << 2)
+#define NTFS_LOG_INFO     (1u << 3)
+#define NTFS_LOG_VERBOSE  (1u << 4)
+#define NTFS_LOG_PROGRESS (1u << 5)
+#define NTFS_LOG_WARNING  (1u << 6)
+#define NTFS_LOG_ERROR    (1u << 7)
+#define NTFS_LOG_PERROR   (1u << 8)
+#define NTFS_LOG_CRITICAL (1u << 9)
+#endif
 
 namespace wiisystem
 {
@@ -23,9 +54,18 @@ namespace wiisystem
         bool g_Widescreen = false;
         bool g_StorageMounted = false;
         char g_GamePath[256] = "";
+        char g_StorageReport[512] = "";
+#if defined(BALLANCE_WII_NTFS)
+        char g_NtfsLog[768] = "";
+#endif
         volatile QuitAction g_QuitRequest = QUIT_NONE;
         bool g_HomeMenuRequested = false;
         bool g_TiltControls = true;
+        // 1.0 is the value WiiTilt was tuned for; a little less makes the ball
+        // controllable without holding the remote near a strained angle.
+        float g_TiltSensitivity = 0.7f;
+        bool g_DisplayLists = true;
+        wiisystem::TraceCallback g_TraceCallback = NULL;
 
         // Where MEM2 started before the heap reached it: libogc's sbrk moves the
         // heap from MEM1 to MEM2 once MEM1 is used up, and never moves back.
@@ -93,7 +133,272 @@ namespace wiisystem
             return true;
         }
 
-        void LocateGameFolder(int argc, char **argv)
+        // NTFS partitions mounted as "ntfs0:", "ntfs1:", ...
+        const int kMaxNtfsVolumes = 8;
+        char g_NtfsVolumes[kMaxNtfsVolumes][8];
+        int g_NtfsVolumeCount = 0;
+        int g_LastNtfsError = 0;
+        char g_NtfsFailure[192] = "";
+
+#if defined(BALLANCE_WII_NTFS)
+        void Report(const char *text)
+        {
+            const size_t length = strlen(g_StorageReport);
+            snprintf(g_StorageReport + length, sizeof(g_StorageReport) - length, "%s%s", length ? "; " : "", text);
+        }
+
+        void AddNtfsLog(const char *text)
+        {
+            const size_t length = strlen(g_NtfsLog);
+            snprintf(g_NtfsLog + length, sizeof(g_NtfsLog) - length, "%s%s", length ? " | " : "", text);
+        }
+
+        unsigned int ReadLe16(const u8 *p)
+        {
+            return (unsigned int)p[0] | ((unsigned int)p[1] << 8);
+        }
+
+        unsigned int ReadLe32(const u8 *p)
+        {
+            return (unsigned int)p[0] | ((unsigned int)p[1] << 8) |
+                   ((unsigned int)p[2] << 16) | ((unsigned int)p[3] << 24);
+        }
+
+        unsigned long long ReadLe64(const u8 *p)
+        {
+            unsigned long long value = 0;
+            for (int i = 7; i >= 0; --i)
+                value = (value << 8) | p[i];
+            return value;
+        }
+
+        // Record the NTFS geometry before the mount.  If libntfs cannot even
+        // identify the volume, this separates a bad boot sector from a driver
+        // or cache failure.
+        void LogBootSector(const DISC_INTERFACE *disc, sec_t start)
+        {
+            // The interface may report 4 KiB logical sectors, so size the
+            // buffer for the largest sector the partition finder accepts.
+            const u32 bufferSize = 4096;
+            u8 *buffer = (u8 *)memalign(32, bufferSize);
+            if (!buffer)
+            {
+                AddNtfsLog("boot sector: out of memory");
+                return;
+            }
+            if (!disc->readSectors(start, 1, buffer))
+            {
+                AddNtfsLog("boot sector: read failed");
+                free(buffer);
+                return;
+            }
+            char line[192];
+            snprintf(line, sizeof(line),
+                     "boot sector %.8s: %u bytes/sector, %u sectors/cluster, %llu sectors, MFT LCN %llu",
+                     buffer + 3, ReadLe16(buffer + 11), (unsigned int)buffer[13],
+                     ReadLe64(buffer + 40), ReadLe64(buffer + 48));
+            AddNtfsLog(line);
+            free(buffer);
+
+            // Compare the boot sector's idea of the volume size with the MBR
+            // partition length.  ntfs-3g validates the last sector of the
+            // volume, so a stale/oversized boot-sector count fails the mount
+            // even though Windows, which trusts the partition table, is happy.
+            u8 *mbr = (u8 *)memalign(32, bufferSize);
+            if (mbr)
+            {
+                if (disc->readSectors(0, 1, mbr) && mbr[510] == 0x55 && mbr[511] == 0xAA)
+                {
+                    for (int i = 0; i < 4; ++i)
+                    {
+                        const u8 *entry = mbr + 446 + i * 16;
+                        if (!entry[4] || ReadLe32(entry + 8) != (unsigned int)start)
+                            continue;
+                        snprintf(line, sizeof(line),
+                                 "MBR entry %d: type 0x%02x, start %u, length %u",
+                                 i, entry[4], ReadLe32(entry + 8), ReadLe32(entry + 12));
+                        AddNtfsLog(line);
+                        break;
+                    }
+                }
+                else
+                {
+                    AddNtfsLog("MBR: read failed or signature missing");
+                }
+                free(mbr);
+            }
+        }
+
+        int CaptureNtfsLog(const char *function, const char *file, int line,
+                           unsigned int level, void *data, const char *format, va_list arguments)
+        {
+            (void)file;
+            (void)line;
+            (void)data;
+            char message[256];
+            vsnprintf(message, sizeof(message), format, arguments);
+            size_t length = strlen(message);
+            while (length > 0 && (message[length - 1] == '\n' || message[length - 1] == '\r'))
+                message[--length] = '\0';
+            const char *kind = (level & NTFS_LOG_CRITICAL) ? "critical" :
+                               (level & NTFS_LOG_ERROR) ? "error" :
+                               (level & NTFS_LOG_PERROR) ? "perror" :
+                               (level & NTFS_LOG_WARNING) ? "warning" : "info";
+            char entry[320];
+            snprintf(entry, sizeof(entry), "%s(%s): %s", kind, function ? function : "ntfs", message);
+            AddNtfsLog(entry);
+            return 1;
+        }
+
+        const char *NtfsErrorText(int error)
+        {
+            switch (error)
+            {
+            case EHIBERNATED: return "Windows hibernated it";
+            case EDIRTY: return "it was not safely removed";
+            case EINVALPART: return "the partition is corrupt";
+            case EPERM:
+            case EACCES: return "access was denied";
+            case ENOMEM: return "there was not enough memory";
+            case EBUSY: return "the drive is busy";
+            case EADDRINUSE: return "the mount name is already in use";
+            case EADDRNOTAVAIL: return "no mount slot is free";
+            case EIO: return "the drive could not be read";
+            case EINVAL: return "the boot sector is invalid";
+            case ENOENT: return "the volume was not found";
+            case ENODEV: return "the drive is not present";
+            case EBADF: return "the drive handle is invalid";
+            case EROFS: return "the drive is read-only";
+            case EOPNOTSUPP: return "the operation is not supported";
+            default: return "the error is unknown";
+            }
+        }
+#endif
+
+        bool MountNtfs(const DISC_INTERFACE *disc, u32 sectorSize, const char *where)
+        {
+#if defined(BALLANCE_WII_NTFS)
+            g_LastNtfsError = 0;
+            g_NtfsFailure[0] = '\0';
+
+            // ntfsInit installs the default log sink; take it over afterwards so
+            // ntfsMount's own ntfsInit call keeps this handler.  The Wii port
+            // leaves errno at zero on several mount failures, so its log is the
+            // only place the real reason appears.
+            static bool loggingReady = false;
+            if (!loggingReady)
+            {
+                ntfsInit();
+                ntfs_log_set_handler(CaptureNtfsLog);
+                ntfs_log_set_levels(NTFS_LOG_WARNING | NTFS_LOG_ERROR | NTFS_LOG_PERROR | NTFS_LOG_CRITICAL);
+                // Prove the handler is wired up before the mount: if this line
+                // does not reach the error screen or Player.log, the problem is
+                // the logging channel, not libntfs.
+                ntfs_log_redirect("selftest", __FILE__, __LINE__, NTFS_LOG_ERROR, NULL,
+                                  "log handler online (levels=0x%08x)", ntfs_log_get_levels());
+                loggingReady = true;
+            }
+
+            sec_t starts[kMaxNtfsVolumes];
+            const int found = FindNtfsPartitions(disc, sectorSize, starts, kMaxNtfsVolumes - g_NtfsVolumeCount);
+            if (found == 0)
+                return false;
+
+            static bool bootInfoLogged = false;
+            for (int i = 0; i < found; ++i)
+            {
+                char name[8];
+                snprintf(name, sizeof(name), "ntfs%d", g_NtfsVolumeCount);
+
+                if (!bootInfoLogged)
+                {
+                    LogBootSector(disc, starts[i]);
+                    bootInfoLogged = true;
+                }
+
+                // Mount read-only, like the reVC Wii port: the game only reads
+                // its data, a read-only mount accepts dirty and hibernated
+                // volumes, and no recovery writes reach a volume Windows still
+                // owns.  IGNORE_CASE matches the game's Windows-style names.
+                const u32 flags = NTFS_FORCE | NTFS_READ_ONLY | NTFS_IGNORE_CASE;
+                ntfsUnmount(name, true); // drop a half-mounted device from a retry
+                // Keep the cache small (4 pages x 32 sectors = 64 KiB).  The
+                // default 512 KiB is a lot of contiguous memory for this port,
+                // and a 32-sector page starts on this volume's partition
+                // boundary instead of at the MBR.
+                const bool mounted = ntfsMount(name, disc, starts[i], 4, 32, flags);
+                char line[192];
+                if (!mounted)
+                {
+                    const int error = errno;
+                    g_LastNtfsError = error;
+                    snprintf(g_NtfsFailure, sizeof(g_NtfsFailure),
+                             "NTFS on %s, sector %u, could not be mounted (errno %d: %s)",
+                             where, (unsigned)starts[i], error, NtfsErrorText(error));
+                    continue;
+                }
+
+                g_NtfsFailure[0] = '\0';
+                g_LastNtfsError = 0;
+                snprintf(g_NtfsVolumes[g_NtfsVolumeCount], sizeof(g_NtfsVolumes[0]), "%s", name);
+                snprintf(line, sizeof(line), "%s: NTFS on %s, read-only", name, where);
+                Report(line);
+                ++g_NtfsVolumeCount;
+                g_StorageMounted = true;
+                return true;
+            }
+            return false;
+#else
+            (void)disc;
+            (void)sectorSize;
+            (void)where;
+            return false;
+#endif
+        }
+
+        bool MountUsbNtfs()
+        {
+#if defined(BALLANCE_WII_NTFS)
+            // USB mass storage registers a beat behind the SD, especially after
+            // a launch straight out of the Homebrew Channel.  Retry tightly so a
+            // slow stick does not look like a mount failure.
+            for (int attempt = 0; attempt < 50; ++attempt)
+            {
+                if (attempt > 0)
+                    usleep(100000);
+                if (!__io_usbstorage.isInserted())
+                    continue;
+                if (MountNtfs(&__io_usbstorage,
+                              __io_usbstorage_sector_size ? __io_usbstorage_sector_size : 512,
+                              "the USB drive"))
+                    return true;
+
+                const int error = g_LastNtfsError;
+                const bool transient = error == EIO || error == ENODEV ||
+                                       error == EBUSY || error == EAGAIN ||
+                                       error == ETIMEDOUT;
+                // A corrupt boot sector, a bad mount name, or an out-of-memory
+                // failure will not fix itself; stop so the first real error is
+                // the one on screen instead of a later retry's secondary error.
+                if (!transient && (error != 0 || g_NtfsFailure[0]))
+                    break;
+            }
+            if (g_NtfsFailure[0])
+                Report(g_NtfsFailure);
+#endif
+            return false;
+        }
+
+        void UnmountNtfs()
+        {
+#if defined(BALLANCE_WII_NTFS)
+            for (int i = 0; i < g_NtfsVolumeCount; ++i)
+                ntfsUnmount(g_NtfsVolumes[i], true);
+            g_NtfsVolumeCount = 0;
+#endif
+        }
+
+        bool LocateGameFolder(int argc, char **argv)
         {
             // The Homebrew Channel passes the DOL path, e.g. "sd:/apps/ballance/boot.dol".
             if (argc > 0 && argv && argv[0])
@@ -106,7 +411,7 @@ namespace wiisystem
                 {
                     slash[1] = '\0';
                     if (UseGameFolder(folder))
-                        return;
+                        return true;
                 }
             }
 
@@ -119,11 +424,25 @@ namespace wiisystem
             for (size_t i = 0; i < sizeof(kCandidates) / sizeof(kCandidates[0]); ++i)
             {
                 if (UseGameFolder(kCandidates[i]))
-                    return;
+                    return true;
+            }
+            // The Homebrew Channel only starts programs from FAT, so boot.dol
+            // can be on the SD card while the game is on an NTFS drive.
+            for (int i = 0; i < g_NtfsVolumeCount; ++i)
+            {
+                static const char *const kFolders[] = {"apps/ballance/", "ballance/"};
+                for (size_t j = 0; j < sizeof(kFolders) / sizeof(kFolders[0]); ++j)
+                {
+                    char candidate[sizeof(g_GamePath)];
+                    snprintf(candidate, sizeof(candidate), "%s:/%s", g_NtfsVolumes[i], kFolders[j]);
+                    if (UseGameFolder(candidate))
+                        return true;
+                }
             }
 
             // Nothing found: keep the default so error messages name a real place.
             strcpy(g_GamePath, "sd:/apps/ballance/");
+            return false;
         }
 
         void ScanControllers()
@@ -167,15 +486,45 @@ namespace wiisystem
             g_VideoMode->viXOrigin = (VI_MAX_WIDTH_NTSC - 678) / 2;
         }
 
+        // FAT partitions mount as "sd:" and "usb:", NTFS ones as "ntfs0:" and on.
         g_StorageMounted = fatInitDefault();
+#if defined(BALLANCE_WII_NTFS)
+        // An NTFS SD card is unusual, but mounting it here costs nothing and
+        // keeps the same storage rules on both slots.
+        MountNtfs(&__io_wiisd, 512, "the SD card");
+#endif
+        // The DOL can be on the SD card while the data is on a USB stick, in
+        // either FAT or NTFS. fatInitDefault already tried the FAT side; retry
+        // the USB slot and fall back to NTFS, which libfat cannot read.
+        if (!LocateGameFolder(argc, argv))
+        {
+            if (fatMountSimple("usb", &__io_usbstorage))
+                g_StorageMounted = true;
+            MountUsbNtfs();
+            LocateGameFolder(argc, argv);
+        }
         if (g_StorageMounted)
         {
-            LocateGameFolder(argc, argv);
-            chdir(g_GamePath);
-        }
-        else
-        {
-            strcpy(g_GamePath, "sd:/apps/ballance/");
+            // chdir also makes the game folder the default device, so the
+            // game's relative Database.tdb opens resolve beside the data.  A
+            // trailing slash is legal but some path walkers dislike it, so try
+            // the plain folder as a fallback.
+            if (chdir(g_GamePath) != 0)
+            {
+                char folder[sizeof(g_GamePath)];
+                strcpy(folder, g_GamePath);
+                size_t length = strlen(folder);
+                while (length > 1 && folder[length - 1] == '/')
+                    folder[--length] = '\0';
+                if (chdir(folder) != 0)
+                {
+#if defined(BALLANCE_WII_NTFS)
+                    char line[128];
+                    snprintf(line, sizeof(line), "could not chdir to the game folder (errno %d)", errno);
+                    AddNtfsLog(line);
+#endif
+                }
+            }
         }
         return g_StorageMounted;
     }
@@ -232,6 +581,7 @@ namespace wiisystem
         {
             fatUnmount("sd:");
             fatUnmount("usb:");
+            UnmountNtfs();
         }
         WPAD_Shutdown();
 
@@ -262,6 +612,20 @@ namespace wiisystem
         return requested;
     }
 
+    const char *GetStorageReport()
+    {
+        return g_StorageReport;
+    }
+
+    const char *GetNtfsLog()
+    {
+#if defined(BALLANCE_WII_NTFS)
+        return g_NtfsLog;
+#else
+        return "";
+#endif
+    }
+
     bool GetTiltControls()
     {
         return g_TiltControls;
@@ -270,6 +634,47 @@ namespace wiisystem
     void SetTiltControls(bool enabled)
     {
         g_TiltControls = enabled;
+    }
+
+    float GetTiltSensitivity()
+    {
+        return g_TiltSensitivity;
+    }
+
+    bool GetDisplayLists()
+    {
+        return g_DisplayLists;
+    }
+
+    void SetDisplayLists(bool enabled)
+    {
+        g_DisplayLists = enabled;
+    }
+
+    void SetTiltSensitivity(float sensitivity)
+    {
+        if (sensitivity < 0.1f)
+            sensitivity = 0.1f;
+        else if (sensitivity > 2.0f)
+            sensitivity = 2.0f;
+        g_TiltSensitivity = sensitivity;
+    }
+
+    void SetTraceCallback(TraceCallback callback)
+    {
+        g_TraceCallback = callback;
+    }
+
+    void Trace(const char *format, ...)
+    {
+        if (!g_TraceCallback || !format)
+            return;
+        char message[1024];
+        va_list arguments;
+        va_start(arguments, format);
+        vsnprintf(message, sizeof(message), format, arguments);
+        va_end(arguments);
+        g_TraceCallback(message);
     }
 
     // ------------------------------------------------------------------
@@ -493,8 +898,10 @@ namespace wiisystem
         if (dx || dy)
             g_Home.Focus = HomeMove(g_Home.Focus, dx, dy);
 
-        const bool select = (down & (WPAD_BUTTON_A | WPAD_CLASSIC_BUTTON_A)) || (padDown & PAD_BUTTON_A);
-        const bool back = (down & (WPAD_BUTTON_HOME | WPAD_BUTTON_B | WPAD_CLASSIC_BUTTON_HOME | WPAD_CLASSIC_BUTTON_B)) ||
+        const bool select = (down & (WPAD_BUTTON_A | WPAD_BUTTON_2 | WPAD_CLASSIC_BUTTON_A)) ||
+                            (padDown & PAD_BUTTON_A);
+        const bool back = (down & (WPAD_BUTTON_HOME | WPAD_BUTTON_B | WPAD_BUTTON_1 |
+                                   WPAD_CLASSIC_BUTTON_HOME | WPAD_CLASSIC_BUTTON_B)) ||
                           (padDown & PAD_BUTTON_B) || ((padDown & PAD_BUTTON_START) && (padHeld & PAD_TRIGGER_Z));
 
         int chosen = -1;
@@ -625,15 +1032,58 @@ namespace wiisystem
         return item;
     }
 
+    namespace
+    {
+        // The console wraps at the right edge of the screen, which splits long
+        // storage/error lines in the middle of a word.  Break at spaces instead.
+        void PrintWrapped(const char *text, int width)
+        {
+            if (!text)
+                return;
+            while (*text)
+            {
+                const char *lineStart = text;
+                const char *lineEnd = text;
+                const char *breakAt = NULL;
+                int columns = 0;
+                while (*lineEnd && *lineEnd != '\n' && columns < width)
+                {
+                    if (*lineEnd == ' ')
+                        breakAt = lineEnd;
+                    ++lineEnd;
+                    ++columns;
+                }
+                if (*lineEnd && *lineEnd != '\n' && breakAt && breakAt > lineStart)
+                    lineEnd = breakAt;
+                printf("%.*s\n", (int)(lineEnd - lineStart), lineStart);
+                text = lineEnd;
+                if (*text == ' ' || *text == '\n')
+                    ++text;
+            }
+        }
+    }
+
     void ShowMessage(const char *title, const char *message)
     {
         GXRModeObj *mode = g_VideoMode ? g_VideoMode : VIDEO_GetPreferredMode(NULL);
         static void *s_ConsoleFrameBuffer = NULL;
         if (!s_ConsoleFrameBuffer)
+        {
             s_ConsoleFrameBuffer = MEM_K0_TO_K1(SYS_AllocateFramebuffer(mode));
+            // The buffer arrives holding whatever the Wii menu or the previous
+            // app left in it.  Without this clear the error screen shows those
+            // pixels through the console text (and only on hardware, not in
+            // Dolphin).
+            if (s_ConsoleFrameBuffer)
+                VIDEO_ClearFrameBuffer(mode, s_ConsoleFrameBuffer, COLOR_BLACK);
+        }
+        if (!s_ConsoleFrameBuffer)
+            return;
 
         VIDEO_Configure(mode);
-        console_init(s_ConsoleFrameBuffer, 20, 20, mode->fbWidth, mode->xfbHeight,
+        // efbHeight, not xfbHeight: the console must not run past the
+        // framebuffer SYS_AllocateFramebuffer gave us.
+        console_init(s_ConsoleFrameBuffer, 20, 20, mode->fbWidth, mode->efbHeight,
                      mode->fbWidth * VI_DISPLAY_PIX_SZ);
         VIDEO_SetNextFramebuffer(s_ConsoleFrameBuffer);
         VIDEO_SetBlack(FALSE);
@@ -644,8 +1094,8 @@ namespace wiisystem
         printf("\x1b[2J\x1b[2;0H");
         printf("  Ballance\n\n");
         printf("  %s\n\n", title ? title : "");
-        printf("%s\n\n", message ? message : "");
-        printf("  Press any button to exit.\n");
+        PrintWrapped(message ? message : "", 72);
+        printf("\n  Press any button to exit.\n");
 
         // Wait for the press to be released first so an earlier press doesn't count.
         for (int frame = 0; frame < 30; ++frame)

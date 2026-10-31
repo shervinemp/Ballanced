@@ -1,0 +1,69 @@
+diff --git a/source/ntfsinternal.c b/source/ntfsinternal.c
+index 58f35c1..ec791f8 100644
+--- a/source/ntfsinternal.c
++++ b/source/ntfsinternal.c
+@@ -92,8 +92,12 @@ int ntfsAddDevice (const char *name, void *deviceData)
+     dev->deviceData = deviceData;
+ 
+     // Add the device to the devoptab table (if there is a free slot)
++    // Current libogc leaves free devoptab slots as NULL instead of the legacy
++    // all-equal-to-slot-0 pattern this port was written against; accept both
++    // shapes or no slot is ever found and every NTFS mount fails here.
+     for (i = 0; i < STD_MAX; i++) {
+-        if (devoptab_list[i] == devoptab_list[0] && i != 0) {
++        if ((i != 0) &&
++            (devoptab_list[i] == NULL || devoptab_list[i] == devoptab_list[0])) {
+             devoptab_list[i] = dev;
+             return 0;
+         }
+@@ -122,7 +126,9 @@ void ntfsRemoveDevice (const char *path)
+         devoptab = devoptab_list[i];
+         if (devoptab && devoptab->name) {
+             if (strcmp(name, devoptab->name) == 0) {
+-                devoptab_list[i] = devoptab_list[0];
++                // Newer libogc's free slots are NULL, so restore to that
++                // rather than to slot 0's real device.
++                devoptab_list[i] = NULL;
+                 ntfs_free((devoptab_t*)devoptab);
+                 break;
+             }
+@@ -189,8 +195,10 @@ int ntfsInitVolume (ntfs_vd *vd)
+         return -1;
+     }
+ 
+-    // Initialise the volume lock
+-    LWP_MutexInit(&vd->lock, false);
++    // Initialise the volume lock.  Recursive: file operations call ntfsLock
++    // across layers that also lock internally, so a plain mutex deadlocks
++    // during a normal read-only open/close.
++    LWP_MutexInit(&vd->lock, true);
+ 
+     // Reset the volumes name cache
+     vd->name[0] = '\0';
+@@ -284,9 +292,11 @@ ntfs_inode *ntfsParseEntry (ntfs_vd *vd, const char *path, int reparseLevel)
+         path = ".";
+     }
+ 
+-    // Find the entry, taking into account our current directory (if any)
++    // Find the entry, taking into account our current directory (if any).
++    // Upstream's `path++` dropped the first character of every relative path
++    // ("AMERICAN.GXT" -> "MERICAN.GXT"); pass the path as-is.
+     if (path[0] != PATH_SEP)
+-        ni = ntfs_pathname_to_inode(vd->vol, vd->cwd_ni, path++);
++        ni = ntfs_pathname_to_inode(vd->vol, vd->cwd_ni, path);
+     else
+         ni = ntfs_pathname_to_inode(vd->vol, NULL, path);
+ 
+@@ -798,6 +808,12 @@ const char *ntfsRealPath (const char *path)
+         return NULL;
+     }
+ 
++    // Strip leading "./" segments: libntfs-3g's walker handles them from the
++    // root but not as the first component of a relative path, and casepath
++    // rewrites Windows-style game paths with that prefix.
++    while (path[0] == '.' && path[1] == '/')
++        path += 2;
++
+     return path;
+ }
+ 

@@ -1,0 +1,18 @@
+diff --git a/source/ntfsdir.c b/source/ntfsdir.c
+index ad54b51..ae88627 100644
+--- a/source/ntfsdir.c
++++ b/source/ntfsdir.c
+@@ -582,7 +582,12 @@ int ntfs_dirnext_r (struct _reent *r, DIR_ITER *dirState, char *filename, struct
+         }
+         else
+         {
+-            ni = ntfsOpenEntry(dir->vd, dir->current->name);
++            // Resolve relative to the directory being listed, not the current
++            // working directory.  VxListDirectory() opens e.g. .../Textures and
++            // asks for "atari.bmp"; ntfsOpenEntry() would otherwise look for
++            // .../atari.bmp beside the game root and report the wrong type.
++            memset(filestat, 0, sizeof(struct stat));
++            ni = ntfs_pathname_to_inode(dir->vd->vol, dir->ni, dir->current->name);
+             if (ni) {
+                 ntfsStat(dir->vd, ni, filestat);
+                 ntfsCloseEntry(dir->vd, ni);

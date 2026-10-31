@@ -25,3 +25,6 @@
 [submodule "Source/Managers/SdlSoundManager"]
 	path = Source/Managers/SdlSoundManager
 	url = https://github.com/doyaGu/SdlSoundManager.git
+[submodule "Source/WiiPlatform/libntfs"]
+	path = Source/WiiPlatform/libntfs
+	url = https://github.com/rhyskoedijk/libntfs-wii.git

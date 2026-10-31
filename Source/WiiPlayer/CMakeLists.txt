@@ -118,11 +118,13 @@ target_link_options(WiiPlayer PRIVATE ${_console_link_options})
 set_target_properties(WiiPlayer PROPERTIES OUTPUT_NAME boot SUFFIX ".elf"
         LINK_DEPENDS "${_dol_align}")
 
-# Wii storage paths ("sd:/") in the shared player helpers.
+# Wii storage paths ("sd:/") and NTFS directory probing in the shared player
+# helpers.  The game root is absolute so path entries do not contain "./".
 ballance_wii_patch(Player
         ROOT "${CMAKE_SOURCE_DIR}/Source/Player"
         PATCH "${BALLANCE_WII_PATCH_DIR}/Player/wii-paths.patch"
-        FILES src/Utils.cpp
+              "${BALLANCE_WII_PATCH_DIR}/Player/wii-ntfs-paths.patch"
+        FILES src/Utils.cpp src/GameConfig.cpp
         TARGETS WiiPlayer
 )
 
@@ -162,6 +164,7 @@ add_executable(WiiPlayerTests
         tests/MemoryTests.cpp
         tests/MathTests.cpp
         tests/RuntimeTests.cpp
+        tests/StorageTests.cpp
         tests/InputTests.cpp
         "${_generated}/TestFont.c"
         "${_player_src}/StaticPlugins.cpp"
@@ -201,6 +204,14 @@ install(FILES "${_fonts}/LICENSE"
         RENAME Roboto-LICENSE.txt
         COMPONENT Runtime
 )
+if (BALLANCE_WII_NTFS)
+    # boot.dol includes libntfs-wii, whose license (GPL-2.0) goes with it.
+    install(FILES "${CMAKE_SOURCE_DIR}/Source/WiiPlatform/libntfs/LICENSE"
+            DESTINATION apps/ballance
+            RENAME libntfs-LICENSE.txt
+            COMPONENT Runtime
+    )
+endif ()
 # Wii versions of game files written for the PC, read in their place (see
 # VxWiiFindPortFile): the tutorial texts, naming the Wii controls.
 install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/data/Text"

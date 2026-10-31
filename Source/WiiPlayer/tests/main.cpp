@@ -64,6 +64,7 @@ int main(int argc, char **argv)
     RunMemoryTests();
     RunMathTests();
     RunRuntimeTests();
+    RunStorageTests();
     RunChunkTests();
 
     WT_CHECK(CKStartUp() == CK_OK, "CKStartUp");

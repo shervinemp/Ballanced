@@ -24,6 +24,10 @@
 
 void CKGXRasterizerGetInfo(CKRasterizerInfo *info);
 
+// Writes a range to main memory so the graphics processor can read it with
+// DMA: the CPU cache is not coherent with the GP.
+void FlushGpuRange(const void *address, size_t size);
+
 // CKRenderContextStateGuard on the Wii (WiiPatches/RenderEngine/state-guard.patch):
 // FALSE when the context is not a GX one and the guard saves state itself.
 CKBOOL CKGXPushGuardedState(CKRasterizerContext *context);
@@ -69,6 +73,7 @@ struct CKGXDisplayList
     CKDWORD StartIndex;
     CKDWORD IndexCount;
     CKDWORD VertexCount;    // Indices from here on are drawn as 0
+    CKDWORD VertexFormat;   // Attribute layout the list was recorded for
     u8 Primitive;           // VXPRIMITIVETYPE
     u8 Attributes;
 };
@@ -257,8 +262,10 @@ private:
     CKBOOL Submit(VXPRIMITIVETYPE type, const VertexSource &source, CKDWORD vertexCount,
                   const CKWORD *indices, int indexCount, CKDWORD baseVertex,
                   CKGXBuffer *indexBuffer = NULL, CKDWORD startIndex = 0);
+    void TraceDraw(const char *label, VXPRIMITIVETYPE type, const VertexSource &source,
+                   CKDWORD vertexCount, int indexCount, CKDWORD baseVertex, bool arrays, bool staged);
     CKBOOL CallDisplayList(CKGXBuffer &indexBuffer, VXPRIMITIVETYPE type, CKDWORD startIndex, int indexCount,
-                           CKDWORD vertexCount, int attributes);
+                           CKDWORD vertexCount, CKDWORD vertexFormat, int attributes);
     CKBOOL StageVertices(const VertexSource &source, CKDWORD vertexCount, bool normals, int texcoordSets,
                          VertexSource &staged);
     void ReleaseDisplayLists(CKGXBuffer &indexBuffer, CKBOOL gpuMayRead);
@@ -288,7 +295,6 @@ private:
     XArray<CKGXResource *> m_Resources;
     XArray<CKGXResource *> m_PendingFrees;
     XArray<void *> m_PendingBufferFrees;    // Vertex data replaced while the GPU may read it
-    CKBOOL m_VertexCacheDirty;
     u32 m_DisplayListBytes;
     u8 *m_Staging;              // Vertices of this frame's staged draws
     u32 m_StagingUsed;
@@ -366,6 +372,16 @@ private:
     CKDWORD m_FrameClears;
     CKDWORD m_FrameTextureUploads;
     CKDWORD m_FrameBufferUploads;
+    CKDWORD m_Frame3DDraws;
+    CKDWORD m_Frame2DDraws;
+    CKDWORD m_FrameArrayDraws;
+    CKDWORD m_FrameStagedDraws;
+    CKDWORD m_FrameDirectDraws;
+    CKDWORD m_FrameDisplayListCalls;
+    CKDWORD m_FrameIndexedVertices;
+    CKDWORD m_Trace3DDraws;
+    CKDWORD m_TraceBig3DDraws;
+    CKDWORD m_TraceClears;
 };
 
 #endif // CKGXRASTERIZER_H

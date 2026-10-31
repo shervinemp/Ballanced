@@ -8,6 +8,7 @@
 #include <malloc.h>
 #include <math.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 // libogc's console font: 256 characters of 8x16 pixels, one byte per row,
@@ -72,6 +73,36 @@ namespace
         }
     }
 
+    const char *PrimitiveName(VXPRIMITIVETYPE type)
+    {
+        switch (type)
+        {
+        case VX_POINTLIST: return "points";
+        case VX_LINELIST: return "lines";
+        case VX_LINESTRIP: return "linestrip";
+        case VX_TRIANGLESTRIP: return "tristrip";
+        case VX_TRIANGLEFAN: return "trifan";
+        case VX_TRIANGLELIST:
+        default: return "triangles";
+        }
+    }
+
+    const char *CullName(CKDWORD mode)
+    {
+        switch (mode)
+        {
+        case VXCULL_NONE: return "none";
+        case VXCULL_CW: return "cw";
+        case VXCULL_CCW: return "ccw";
+        default: return "?";
+        }
+    }
+
+    inline bool Finite(float value)
+    {
+        return value == value && fabsf(value) < 1.0e30f;
+    }
+
     CKDWORD PrimitiveCount(VXPRIMITIVETYPE type, int count)
     {
         switch (type)
@@ -107,6 +138,10 @@ namespace
     // Display lists recorded from index buffers, all buffers together. A level
     // needs a few hundred kilobytes.
     const u32 kMaxDisplayListBytes = 8 * 1024 * 1024;
+
+    // Per-draw tracing (TraceDraw) walks every vertex of the draws it logs, so
+    // it stays compiled in but off; the frame summaries in BackToFront are cheap.
+    const bool kRasterTrace = false;
 
     // Vertices of indexed draws from engine memory, per frame. Draws of fewer
     // vertices, or that use each vertex about once, are sent directly.
@@ -195,22 +230,27 @@ CKBOOL CKGXRasterizerContext::StageVertices(const VertexSource &source, CKDWORD 
         out = Align32(out + texcoordBytes);
     }
 
-    DCStoreRange(start, (u32)(out - start));
+    // The GPU reads the staged vertices with DMA: the cache lines have to be
+    // in main memory before the draw.
+    DCFlushRange(start, (u32)(out - start));
     m_StagingUsed += (u32)(out - start);
     return TRUE;
 }
 
 CKBOOL CKGXRasterizerContext::CallDisplayList(CKGXBuffer &indexBuffer, VXPRIMITIVETYPE type, CKDWORD startIndex,
-                                              int indexCount, CKDWORD vertexCount, int attributes)
+                                              int indexCount, CKDWORD vertexCount, CKDWORD vertexFormat,
+                                              int attributes)
 {
     for (int i = 0; i < indexBuffer.ListCount; ++i)
     {
         const CKGXDisplayList &list = indexBuffer.Lists[i];
         if (list.StartIndex == startIndex && list.IndexCount == (CKDWORD)indexCount &&
-            list.VertexCount == vertexCount && list.Primitive == (u8)type && list.Attributes == (u8)attributes)
+            list.VertexCount == vertexCount && list.VertexFormat == vertexFormat &&
+            list.Primitive == (u8)type && list.Attributes == (u8)attributes)
         {
             GX_CallDispList(list.Data, list.Size);
             indexBuffer.UsedThisFrame = TRUE;
+            ++m_FrameDisplayListCalls;
             return TRUE;
         }
     }
@@ -275,12 +315,14 @@ CKBOOL CKGXRasterizerContext::CallDisplayList(CKGXBuffer &indexBuffer, VXPRIMITI
     list.StartIndex = startIndex;
     list.IndexCount = (CKDWORD)indexCount;
     list.VertexCount = vertexCount;
+    list.VertexFormat = vertexFormat;
     list.Primitive = (u8)type;
     list.Attributes = (u8)attributes;
     m_DisplayListBytes += size;
 
     GX_CallDispList(data, size);
     indexBuffer.UsedThisFrame = TRUE;
+    ++m_FrameDisplayListCalls;
     return TRUE;
 }
 
@@ -379,6 +421,22 @@ CKBOOL CKGXRasterizerContext::Submit(VXPRIMITIVETYPE type, const VertexSource &s
     const bool arrays = staged || (source.Buffer && source.PositionStride <= 255 && vertexCount <= 0x10000);
     const u8 input = arrays ? GX_INDEX16 : GX_DIRECT;
 
+    if (pretransformed)
+        ++m_Frame2DDraws;
+    else
+        ++m_Frame3DDraws;
+    if (staged)
+    {
+        ++m_FrameStagedDraws;
+        ++m_FrameArrayDraws;
+    }
+    else if (arrays)
+        ++m_FrameArrayDraws;
+    else
+        ++m_FrameDirectDraws;
+    if (indices)
+        m_FrameIndexedVertices += (CKDWORD)count;
+
     // The vertex descriptor only when the attributes change; arrays every draw.
     const u32 vertexFormat = (arrays ? 1u : 0u) | (sendNormal ? 2u : 0u) | (sendColor ? 4u : 0u) | ((u32)texcoordSets << 3);
     if (!m_Applied.VertexFormatValid || m_Applied.VertexFormat != vertexFormat)
@@ -413,13 +471,30 @@ CKBOOL CKGXRasterizerContext::Submit(VXPRIMITIVETYPE type, const VertexSource &s
             GX_SetArray(GX_VA_CLR0, (void *)vertices.Diffuse, (u8)vertices.DiffuseStride);
         for (int i = 0; i < texcoordSets; ++i)
             GX_SetArray(GX_VA_TEX0 + i, (void *)vertices.Texcoord[i], (u8)vertices.TexcoordStride[i]);
+
+        // Indexed data is cached by the GP.  Dolphin does not model that cache,
+        // so a missing invalidate only shows up on a console: after moving an
+        // array, vertices can otherwise come from the previous mesh's cache
+        // lines (the level disappears while the immediate-mode HUD still
+        // draws).  The invalidate is two GP cycles, so do it for every array
+        // change rather than trying to track which pointers moved.
+        GX_InvVtxCache();
     }
     if (source.Buffer)
         source.Buffer->UsedThisFrame = TRUE;
-    if (arrays && m_VertexCacheDirty)
+
+    if (kRasterTrace && !pretransformed)
     {
-        GX_InvVtxCache();
-        m_VertexCacheDirty = FALSE;
+        if (m_Trace3DDraws < 12)
+        {
+            TraceDraw("3D", type, vertices, vertexCount, count, baseVertex, arrays, staged);
+            ++m_Trace3DDraws;
+        }
+        if (count >= 500 && m_TraceBig3DDraws < 12)
+        {
+            TraceDraw("3D big", type, vertices, vertexCount, count, baseVertex, arrays, staged);
+            ++m_TraceBig3DDraws;
+        }
     }
 
     auto vertexIndex = [&](int i) -> CKDWORD {
@@ -521,8 +596,8 @@ CKBOOL CKGXRasterizerContext::Submit(VXPRIMITIVETYPE type, const VertexSource &s
 
     // Every attribute of a vertex shares its index: send it once per attribute.
     const int attributeCount = 1 + (sendNormal ? 1 : 0) + (sendColor ? 1 : 0) + texcoordSets;
-    if (arrays && indexBuffer && indices && baseVertex == 0 &&
-        CallDisplayList(*indexBuffer, type, startIndex, count, vertexCount, attributeCount))
+    if (wiisystem::GetDisplayLists() && arrays && indexBuffer && indices && baseVertex == 0 &&
+        CallDisplayList(*indexBuffer, type, startIndex, count, vertexCount, vertexFormat, attributeCount))
         return TRUE;
     for (int start = 0; start < count; start += batch)
     {
@@ -548,6 +623,73 @@ CKBOOL CKGXRasterizerContext::Submit(VXPRIMITIVETYPE type, const VertexSource &s
         GX_End();
     }
     return TRUE;
+}
+
+void CKGXRasterizerContext::TraceDraw(const char *label, VXPRIMITIVETYPE type, const VertexSource &source,
+                                      CKDWORD vertexCount, int indexCount, CKDWORD baseVertex, bool arrays,
+                                      bool staged)
+{
+    float minX = 0.0f, minY = 0.0f, minZ = 0.0f;
+    float maxX = 0.0f, maxY = 0.0f, maxZ = 0.0f;
+    bool haveBounds = false;
+    int bad = 0, samples = 0;
+    if (source.Position && source.PositionStride >= 12)
+    {
+        CKDWORD limit = vertexCount;
+        if (limit > 65536)
+            limit = 65536;
+        for (CKDWORD i = 0; i < limit; ++i)
+        {
+            const float *p = (const float *)(source.Position + (size_t)i * source.PositionStride);
+            if (!Finite(p[0]) || !Finite(p[1]) || !Finite(p[2]))
+            {
+                ++bad;
+                continue;
+            }
+            if (!haveBounds)
+            {
+                minX = maxX = p[0];
+                minY = maxY = p[1];
+                minZ = maxZ = p[2];
+                haveBounds = true;
+            }
+            else
+            {
+                if (p[0] < minX) minX = p[0];
+                if (p[0] > maxX) maxX = p[0];
+                if (p[1] < minY) minY = p[1];
+                if (p[1] > maxY) maxY = p[1];
+                if (p[2] < minZ) minZ = p[2];
+                if (p[2] > maxZ) maxZ = p[2];
+            }
+            ++samples;
+        }
+    }
+
+    char bounds[160];
+    if (haveBounds)
+        snprintf(bounds, sizeof(bounds), "pos [%.3g %.3g %.3g]..[%.3g %.3g %.3g]",
+                 minX, minY, minZ, maxX, maxY, maxZ);
+    else
+        snprintf(bounds, sizeof(bounds), "pos unavailable");
+
+    const CKDWORD cull = m_RenderStates[VXRENDERSTATE_CULLMODE];
+    const CKDWORD ztest = m_RenderStates[VXRENDERSTATE_ZENABLE];
+    const CKDWORD zfunc = m_RenderStates[VXRENDERSTATE_ZFUNC];
+    const CKDWORD zwrite = m_RenderStates[VXRENDERSTATE_ZWRITEENABLE];
+    const CKDWORD blend = m_RenderStates[VXRENDERSTATE_ALPHABLENDENABLE];
+    const CKDWORD alphaTest = m_RenderStates[VXRENDERSTATE_ALPHATESTENABLE];
+    const VxMatrix &projection = m_Matrices[CKRSTMatrixSlot(VXMATRIX_PROJECTION)];
+
+    wiisystem::Trace("%s: %s, %s, %d indices, %u vertices, base %u, %s (%d bad/%d); "
+                     "cull %s, ztest %u/%u/%u, blend %u, alpha %u, tex %u/%u; "
+                     "viewport %dx%d; proj z %.4f %.4f %.4f %.4f",
+                     label, PrimitiveName(type), staged ? "staged" : (arrays ? "array" : "direct"),
+                     indexCount, vertexCount, baseVertex, bounds, bad, samples,
+                     CullName(cull), ztest, zfunc, zwrite, blend, alphaTest,
+                     m_Textures[0], m_Textures[1],
+                     (int)m_Viewport.ViewWidth, (int)m_Viewport.ViewHeight,
+                     projection[2][2], projection[2][3], projection[3][2], projection[3][3]);
 }
 
 // A screen-space rectangle with fixed state, for clears.

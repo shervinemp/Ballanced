@@ -1,0 +1,18 @@
+# Copy this file to a writable folder next to boot.dol, for example
+# ntfs0:/apps/ballance/profile-level.txt, and point Player.ini at it:
+#
+# [Wii]
+# Autoplay = ntfs0:/apps/ballance/profile-level.txt
+#
+# Keep the script in the writable folder: profile stop writes level.prof
+# beside the script.  On an NTFS game-data partition, the game folder itself
+# is mounted read-only.
+wait 240
+hold 4 Enter
+wait 180
+hold 4 Enter
+wait 300
+profile start 1000
+wait 600
+profile stop level.prof
+quit

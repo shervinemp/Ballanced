@@ -1,0 +1,64 @@
+diff --git a/source/ntfs.c b/source/ntfs.c
+index 115c8b8..d7126f5 100644
+--- a/source/ntfs.c
++++ b/source/ntfs.c
+@@ -421,12 +421,15 @@ bool ntfsMount (const char *name, const DISC_INTERFACE *interface, sec_t startSe
+ 
+     // Check that the requested mount name is free
+     if (ntfsGetDevice(name, false)) {
++        ntfs_log_error("ntfsMount(%s): mount name already in use\n", name);
+         errno = EADDRINUSE;
+         return false;
+     }
+ 
+     // Check that we can at least read from this device
+     if (!(interface->features & FEATURE_MEDIUM_CANREAD)) {
++        ntfs_log_error("ntfsMount(%s): interface features 0x%x have no read bit\n",
++                       name, (unsigned)interface->features);
+         errno = EPERM;
+         return false;
+     }
+@@ -434,6 +437,7 @@ bool ntfsMount (const char *name, const DISC_INTERFACE *interface, sec_t startSe
+     // Allocate the volume descriptor
+     vd = (ntfs_vd*)ntfs_alloc(sizeof(ntfs_vd));
+     if (!vd) {
++        ntfs_log_error("ntfsMount(%s): out of memory for volume descriptor\n", name);
+         errno = ENOMEM;
+         return false;
+     }
+@@ -452,6 +456,7 @@ bool ntfsMount (const char *name, const DISC_INTERFACE *interface, sec_t startSe
+     // Allocate the device driver descriptor
+     fd = (gekko_fd*)ntfs_alloc(sizeof(gekko_fd));
+     if (!fd) {
++        ntfs_log_error("ntfsMount(%s): out of memory for device descriptor\n", name);
+         ntfs_free(vd);
+         errno = ENOMEM;
+         return false;
+@@ -468,8 +473,10 @@ bool ntfsMount (const char *name, const DISC_INTERFACE *interface, sec_t startSe
+     // Allocate the device driver
+     vd->dev = ntfs_device_alloc(name, 0, &ntfs_device_gekko_io_ops, fd);
+     if (!vd->dev) {
++        ntfs_log_error("ntfsMount(%s): ntfs_device_alloc failed (errno %d)\n", name, errno);
+         ntfs_free(fd);
+         ntfs_free(vd);
++        errno = ENOMEM;
+         return false;
+     }
+ 
+@@ -494,6 +501,8 @@ bool ntfsMount (const char *name, const DISC_INTERFACE *interface, sec_t startSe
+     // Mount the device
+     vd->vol = ntfs_device_mount(vd->dev, vd->flags);
+     if (!vd->vol) {
++        ntfs_log_error("ntfsMount(%s): ntfs_device_mount failed (errno %d), start sector %u\n",
++                       name, errno, (unsigned)startSector);
+         switch(ntfs_volume_error(errno)) {
+             case NTFS_VOLUME_NOT_NTFS: errno = EINVALPART; break;
+             case NTFS_VOLUME_CORRUPT: errno = EINVALPART; break;
+@@ -518,6 +527,7 @@ bool ntfsMount (const char *name, const DISC_INTERFACE *interface, sec_t startSe
+ 
+     // Add the device to the devoptab table
+     if (ntfsAddDevice(name, vd)) {
++        ntfs_log_error("ntfsMount(%s): ntfsAddDevice failed (errno %d)\n", name, errno);
+         ntfsDeinitVolume(vd);
+         ntfs_umount(vd->vol, true);
+         ntfs_free(vd);

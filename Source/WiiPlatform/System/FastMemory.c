@@ -10,8 +10,9 @@
 //
 // Link this file into each executable, like MainStack.c. It is compiled with
 // -fno-tree-loop-distribute-patterns so GCC does not turn these loops back
-// into calls to memcpy and memset. Both must stay leaf functions without a
-// stack frame: crt0 clears .bss with memset while its stack is in .bss.
+// into calls to memcpy and memset. memset must stay a leaf function without a
+// stack frame: crt0 clears .bss with it while its stack is in .bss. So every
+// helper it uses is always_inline, whatever the optimization level.
 
 #include <stddef.h>
 #include <stdint.h>
@@ -26,14 +27,14 @@ enum
 };
 
 // dcbz only works on cached memory: MEM1 and MEM2 through their cached views.
-static inline int IsCached(const unsigned char *p, size_t n)
+static inline __attribute__((always_inline)) int IsCached(const unsigned char *p, size_t n)
 {
     const uintptr_t start = (uintptr_t)p;
     const uintptr_t end = start + n;
     return (start >= 0x80000000u && end <= 0x81800000u) || (start >= 0x90000000u && end <= 0x94000000u);
 }
 
-static inline void ZeroLine(unsigned char *line)
+static inline __attribute__((always_inline)) void ZeroLine(unsigned char *line)
 {
     __asm__ __volatile__("dcbz 0,%0" : : "r"(line) : "memory");
 }

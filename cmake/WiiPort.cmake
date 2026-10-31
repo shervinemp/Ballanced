@@ -240,6 +240,7 @@ function(ballance_wii_port_ck2)
     ballance_wii_patch(CK2
             ROOT "${PROJECT_SOURCE_DIR}/Source/CK2"
             PATCH "${BALLANCE_WII_PATCH_DIR}/CK2/big-endian.patch"
+                  "${BALLANCE_WII_PATCH_DIR}/CK2/temp-extract-tree.patch"
             FILES include/CKStateChunk.h include/CKAll.h include/CKFile.h
                   src/CKStateChunk.cpp src/CKFile.cpp src/CKParameter.cpp src/CKWaveSound.cpp
             TARGETS CK2
@@ -249,6 +250,29 @@ function(ballance_wii_port_ck2)
             ROOT "${PROJECT_SOURCE_DIR}/Source/CK2"
             PATCH "${BALLANCE_WII_PATCH_DIR}/CK2/device-paths.patch"
             FILES src/CKPathManager.cpp
+            TARGETS CK2
+    )
+    # Behavior execution is on the frame's hot path.  Do not construct a
+    # high-resolution timer for every behavior when profiling is disabled.
+    ballance_wii_patch(CK2Behavior
+            ROOT "${PROJECT_SOURCE_DIR}/Source/CK2"
+            PATCH "${BALLANCE_WII_PATCH_DIR}/CK2/behavior-profiler.patch"
+            FILES src/CKBehavior.cpp
+            TARGETS CK2
+    )
+    # Script parameters evaluate operations every frame.  Their profiling
+    # timer is only needed when profiling is enabled.
+    ballance_wii_patch(CK2Parameter
+            ROOT "${PROJECT_SOURCE_DIR}/Source/CK2"
+            PATCH "${BALLANCE_WII_PATCH_DIR}/CK2/parameter-profiler.patch"
+            FILES src/CKParameterOperation.cpp
+            TARGETS CK2
+    )
+    # Reading the per-behavior execution time is only useful with profiling on.
+    ballance_wii_patch(CK2BehaviorObject
+            ROOT "${PROJECT_SOURCE_DIR}/Source/CK2"
+            PATCH "${BALLANCE_WII_PATCH_DIR}/CK2/behavior-object-profiler.patch"
+            FILES src/CKBeObject.cpp
             TARGETS CK2
     )
     # The object table grows by half instead of by 100 entries at a time.
@@ -403,10 +427,13 @@ function(ballance_wii_port_building_blocks)
     )
     # Physicalize keeps the collision surfaces it builds by the geometry they
     # come from, in memory and in Wii/Cache/ next to the game, so loading a
-    # level again does not build them again (WiiPhysicsShapes.h).
+    # level again does not build them again (WiiPhysicsShapes.h).  Its
+    # per-call profiling timer is only useful when profiling is enabled, so
+    # that change shares the patched copy of the same file.
     ballance_wii_patch(PhysicsShapes
             ROOT "${_root}"
             PATCH "${BALLANCE_WII_PATCH_DIR}/BuildingBlocks/physics-shape-cache.patch"
+                  "${BALLANCE_WII_PATCH_DIR}/BuildingBlocks/physics-profiler.patch"
             FILES physics_RT/CKIpionManager.cpp
             TARGETS physics_RTStatic
     )

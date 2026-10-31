@@ -1,0 +1,37 @@
+diff --git a/src/CKParameterOperation.cpp b/src/CKParameterOperation.cpp
+index 2bd12ff..e0f680b 100644
+--- a/src/CKParameterOperation.cpp
++++ b/src/CKParameterOperation.cpp
+@@ -6,6 +6,8 @@
+ #include "CKParameterOut.h"
+ #include "CKParameterManager.h"
+ 
++#include <new>
++
+ CK_ID CKParameterOperation::m_ClassID = CKCID_PARAMETEROPERATION;
+ 
+ CKSTRING CKParameterOperation::m_In1Name = "Pin 0";
+@@ -29,7 +31,10 @@ CKERROR CKParameterOperation::DoOperation() {
+         return CKERR_NOTINITIALIZED;
+     }
+ 
+-    VxTimeProfiler profiler;
++    alignas(VxTimeProfiler) unsigned char profilerStorage[sizeof(VxTimeProfiler)];
++    VxTimeProfiler *profiler = nullptr;
++    if (m_Context && m_Context->m_ProfilingEnabled)
++        profiler = new (profilerStorage) VxTimeProfiler();
+ 
+     if (m_HasOperationFunction) {
+         m_OperationFunction(m_Context, m_Out, m_In2, m_In1);
+@@ -40,8 +45,9 @@ CKERROR CKParameterOperation::DoOperation() {
+     if (m_Out)
+         m_Out->DataChanged();
+ 
+-    if (m_Context && m_Context->m_ProfilingEnabled) {
+-        m_Context->m_Stats.ParametricOperations += profiler.Current();
++    if (profiler) {
++        m_Context->m_Stats.ParametricOperations += profiler->Current();
++        profiler->~VxTimeProfiler();
+     }
+ 
+     return CK_OK;

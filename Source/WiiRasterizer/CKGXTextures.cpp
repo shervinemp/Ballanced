@@ -230,7 +230,7 @@ CKBOOL CKGXRasterizerContext::CreateTexture(const CKTextureDesc *desc, CKDWORD *
         return FALSE;
     }
     memset(texture.Data, 0, texture.DataSize);
-    DCFlushRange(texture.Data, texture.DataSize);
+    FlushGpuRange(texture.Data, texture.DataSize);
     texture.Loaded = TRUE;
     return Insert(resource, outHandle);
 }
@@ -338,7 +338,7 @@ CKBOOL CKGXRasterizerContext::LoadTexture(CKDWORD handle, const VxImageDescEx &i
         }
     }
 
-    DCFlushRange(texture.Data, texture.DataSize);
+    FlushGpuRange(texture.Data, texture.DataSize);
     texture.Loaded = TRUE;
     m_InvalidateTextures = TRUE;
     ++m_FrameTextureUploads;

@@ -117,6 +117,11 @@ namespace
             AddPathIfMissing(pathManager, category, path.CStr());
     }
 
+    void WiiTrace(const char *message)
+    {
+        CLogger::Get().Info("%s", message);
+    }
+
     void LogMemory(const char *when)
     {
         u32 used = 0;
@@ -173,6 +178,14 @@ WiiGamePlayer::~WiiGamePlayer()
 bool WiiGamePlayer::Init(const CGameConfig &config)
 {
     m_Config = config;
+    // Frame summaries only: per-draw tracing stays off, but the log carries
+    // the draw paths and display-list counts that identify a missing batch.
+    const bool enableRasterTrace = true;
+    if (enableRasterTrace)
+    {
+        wiisystem::SetTraceCallback(WiiTrace);
+        wiisystem::Trace("raster stats: display lists %s", wiisystem::GetDisplayLists() ? "on" : "off");
+    }
 
     if (!InitEngine())
         return false;
@@ -604,6 +617,7 @@ int WiiGamePlayer::ExecutePlayerCommand(const TTPlayerCommand &command)
 
 void WiiGamePlayer::Shutdown()
 {
+    wiisystem::SetTraceCallback(NULL);
     if (m_CKContext)
     {
         m_CKContext->Reset();

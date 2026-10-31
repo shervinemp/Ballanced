@@ -1,0 +1,41 @@
+diff --git a/physics_RT/CKIpionManager.cpp b/physics_RT/CKIpionManager.cpp
+index 1b87164..d431ed5 100644
+--- a/physics_RT/CKIpionManager.cpp
++++ b/physics_RT/CKIpionManager.cpp
+@@ -7,6 +7,8 @@
+ #include "CKParameterOut.h"
+ #include "VxMatrix.h"
+ 
++#include <new>
++
+ #include "ivp_performancecounter.hxx"
+ #include "ivp_surbuild_pointsoup.hxx"
+ #include "ivp_surman_polygon.hxx"
+@@ -371,7 +373,10 @@ PhysicsObject *CKIpionManager::GetPhysicsObject(CK3dEntity *entity, CKBOOL loggi
+     if (!entity)
+         return NULL;
+ 
+-    VxTimeProfiler profiler;
++    alignas(VxTimeProfiler) unsigned char profilerStorage[sizeof(VxTimeProfiler)];
++    VxTimeProfiler *profiler = nullptr;
++    if (m_Context->m_ProfilingEnabled)
++        profiler = new (profilerStorage) VxTimeProfiler();
+ 
+     ++m_HasPhysicsCalls;
+ 
+@@ -387,9 +392,12 @@ PhysicsObject *CKIpionManager::GetPhysicsObject(CK3dEntity *entity, CKBOOL loggi
+         obj = &*it;
+     }
+ 
+-    m_DePhysicalizeTime = profiler.Current();
+-    if (m_DePhysicalizeTime > m_HasPhysicsTime)
+-        m_HasPhysicsTime = m_DePhysicalizeTime;
++    if (profiler) {
++        m_DePhysicalizeTime = profiler->Current();
++        if (m_DePhysicalizeTime > m_HasPhysicsTime)
++            m_HasPhysicsTime = m_DePhysicalizeTime;
++        profiler->~VxTimeProfiler();
++    }
+ 
+     return obj;
+ }

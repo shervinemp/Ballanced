@@ -1,0 +1,65 @@
+diff --git a/src/CKBehavior.cpp b/src/CKBehavior.cpp
+index 6f50ee6..0938b89 100644
+--- a/src/CKBehavior.cpp
++++ b/src/CKBehavior.cpp
+@@ -16,6 +16,8 @@
+ #include "CKDependencies.h"
+ #include "CKDebugContext.h"
+ 
++#include <new>
++
+ #if defined(_MSC_VER)
+ #include <excpt.h>
+ #endif
+@@ -344,7 +346,10 @@ CKBOOL CKBehavior::IsActive() {
+ int CKBehavior::Execute(float delta) {
+     int retVal = 0;
+ 
+-    VxTimeProfiler profiler;
++    alignas(VxTimeProfiler) unsigned char profilerStorage[sizeof(VxTimeProfiler)];
++    VxTimeProfiler *profiler = nullptr;
++    if (m_Context->m_ProfilingEnabled)
++        profiler = new (profilerStorage) VxTimeProfiler();
+ 
+     CKBehaviorManager *behaviorManager = m_Context->GetBehaviorManager();
+     behaviorManager->m_CurrentBehavior = this;
+@@ -386,8 +391,9 @@ int CKBehavior::Execute(float delta) {
+ 
+     behaviorManager->m_CurrentBehavior = nullptr;
+ 
+-    if (m_Context->m_ProfilingEnabled) {
+-        m_LastExecutionTime += profiler.Current();
++    if (profiler) {
++        m_LastExecutionTime += profiler->Current();
++        profiler->~VxTimeProfiler();
+     }
+ 
+     return retVal;
+@@ -2390,20 +2396,22 @@ void CKBehavior::ExecuteStepStart() {
+ 
+     ++m_Context->m_Stats.BehaviorsExecuted;
+ 
+-    VxTimeProfiler profiler;
++    alignas(VxTimeProfiler) unsigned char profilerStorage[sizeof(VxTimeProfiler)];
++    VxTimeProfiler *profiler = nullptr;
++    if (m_Context->m_ProfilingEnabled)
++        profiler = new (profilerStorage) VxTimeProfiler();
+ 
+     if (!IsUsingFunction()) {
+         CheckIOsActivation();
+     }
+ 
+-    if (m_Context->m_ProfilingEnabled) {
+-        m_LastExecutionTime += profiler.Current();
++    if (profiler) {
++        m_LastExecutionTime += profiler->Current();
++        profiler->~VxTimeProfiler();
+     }
+ }
+ 
+ int CKBehavior::ExecuteStep(float delta, CKDebugContext *Context) {
+-    VxTimeProfiler profiler;
+-
+     if (m_Flags & CKBEHAVIOR_USEFUNCTION) {
+         int result = ExecuteFunction();
+         Context->CurrentBehaviorAction = CKDEBUG_BEHEXECUTEDONE;

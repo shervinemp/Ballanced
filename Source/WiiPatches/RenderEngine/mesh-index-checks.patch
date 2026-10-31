@@ -1,6 +1,6 @@
 --- a/src/CKMesh.cpp
 +++ b/src/CKMesh.cpp
-@@ -289,6 +289,54 @@ static CKBOOL CKMeshGroupIndicesFit(const CKMaterialGroup *group, CKDWORD vertex
+@@ -289,6 +289,57 @@ static CKBOOL CKMeshGroupIndicesFit(const CKMaterialGroup *group, CKDWORD vertex
      return TRUE;
  }
  
@@ -39,8 +39,11 @@
 +            const int count = indices.Size();
 +            mix((CKDWORD)(CKUINTPTR)indices.Begin());
 +            mix((CKDWORD)count);
-+            if (count > 0)
-+                mix((CKDWORD)indices[0] | ((CKDWORD)indices[count / 2] << 16) ^ ((CKDWORD)indices[count - 1] << 8));
++            if (count > 0) {
++                mix(indices[0]);
++                mix(indices[count / 2]);
++                mix(indices[count - 1]);
++            }
 +        }
 +    }
 +    return key;
@@ -55,7 +58,7 @@
  /**
   * @brief Progressive mesh pre-render callback for LOD processing.
   *
-@@ -373,6 +421,10 @@ RCKMesh::RCKMesh(CKContext *Context, CKSTRING name) : CKMesh(Context, name) {
+@@ -373,6 +424,10 @@ RCKMesh::RCKMesh(CKContext *Context, CKSTRING name) : CKMesh(Context, name) {
  // Destructor
  RCKMesh::~RCKMesh() {
      // Match IDA at 0x1001bc99
@@ -66,7 +69,7 @@
  
      // Clean up material channels (sub_1001BE0B in IDA)
      for (int i = 0; i < m_MaterialChannels.Size(); i++) {
-@@ -5495,6 +5547,13 @@ CKBOOL RCKMesh::CheckHWVertexBuffer(RCKRenderContext *renderContext,
+@@ -5495,6 +5550,13 @@ CKBOOL RCKMesh::CheckHWVertexBuffer(RCKRenderContext *renderContext,
                               layout.TexcoordCount > 0 &&
                               data->TexCoordPtr != nullptr;
  
@@ -80,7 +83,7 @@
      if (wrapAware) {
          CKDWORD totalVertexCount = 0;
          for (int i = 0; i < m_MaterialGroups.Size(); i++) {
-@@ -5503,7 +5562,7 @@ CKBOOL RCKMesh::CheckHWVertexBuffer(RCKRenderContext *renderContext,
+@@ -5503,7 +5565,7 @@ CKBOOL RCKMesh::CheckHWVertexBuffer(RCKRenderContext *renderContext,
                  continue;
              const CKDWORD sourceVertexCount = group->m_RemapData && group->m_VertexCount > 0
                  ? group->m_VertexCount : (CKDWORD)data->VertexCount;
@@ -89,7 +92,7 @@
                  m_VertexBufferReady = 0;
                  m_IndexBufferReady = FALSE;
                  m_VertexBufferWrapAware = FALSE;
-@@ -5527,6 +5586,9 @@ CKBOOL RCKMesh::CheckHWVertexBuffer(RCKRenderContext *renderContext,
+@@ -5527,6 +5589,9 @@ CKBOOL RCKMesh::CheckHWVertexBuffer(RCKRenderContext *renderContext,
  
          if (totalVertexCount == 0)
              return FALSE;
@@ -99,7 +102,7 @@
  
          const CKBOOL geometryChanged = (m_Flags & geometryChangedFlags) != 0;
  
-@@ -5699,7 +5761,7 @@ CKBOOL RCKMesh::CheckHWVertexBuffer(RCKRenderContext *renderContext,
+@@ -5699,7 +5764,7 @@ CKBOOL RCKMesh::CheckHWVertexBuffer(RCKRenderContext *renderContext,
          if (!IsRenderableMaterialGroup(group))
              continue;
          if (group->m_RemapData && group->m_VertexCount > 0) {
@@ -108,7 +111,7 @@
                  !CKMeshAccumulateCount(group->m_VertexCount, 0x10000u, totalVertexCount)) {
                  m_VertexBufferReady = 0;
                  m_IndexBufferReady = FALSE;
-@@ -5707,7 +5769,7 @@ CKBOOL RCKMesh::CheckHWVertexBuffer(RCKRenderContext *renderContext,
+@@ -5707,7 +5772,7 @@ CKBOOL RCKMesh::CheckHWVertexBuffer(RCKRenderContext *renderContext,
              }
              hasRemappedVertices = TRUE;
          } else {
@@ -117,7 +120,7 @@
                  m_VertexBufferReady = 0;
                  m_IndexBufferReady = FALSE;
                  return FALSE;
-@@ -5720,6 +5782,9 @@ CKBOOL RCKMesh::CheckHWVertexBuffer(RCKRenderContext *renderContext,
+@@ -5720,6 +5785,9 @@ CKBOOL RCKMesh::CheckHWVertexBuffer(RCKRenderContext *renderContext,
          m_IndexBufferReady = FALSE;
          return FALSE;
      }
@@ -127,7 +130,7 @@
  
      if (totalVertexCount == 0)
          return FALSE;
-@@ -5864,6 +5929,12 @@ CKBOOL RCKMesh::CheckHWIndexBuffer(CKRasterizerContext *rst) {
+@@ -5864,6 +5932,12 @@ CKBOOL RCKMesh::CheckHWIndexBuffer(CKRasterizerContext *rst) {
  
      CKBOOL needUpdate = !m_IndexBufferReady;
      CKDWORD totalIndexCount = 0;
@@ -140,7 +143,7 @@
  
      // Count total indices needed and check if any group needs update
      for (int i = 0; i < m_MaterialGroups.Size(); i++) {
-@@ -5879,7 +5950,7 @@ CKBOOL RCKMesh::CheckHWIndexBuffer(CKRasterizerContext *rst) {
+@@ -5879,7 +5953,7 @@ CKBOOL RCKMesh::CheckHWIndexBuffer(CKRasterizerContext *rst) {
                  m_IndexBufferReady = FALSE;
                  return FALSE;
              }
@@ -149,7 +152,7 @@
                  const CKDWORD value = prim->m_Indices[index];
                  if (group->m_BaseVertex > 0xffffu - value ||
                      group->m_BaseVertex + value >= m_VertexBufferVertexCount) {
-@@ -5892,6 +5963,10 @@ CKBOOL RCKMesh::CheckHWIndexBuffer(CKRasterizerContext *rst) {
+@@ -5892,6 +5966,10 @@ CKBOOL RCKMesh::CheckHWIndexBuffer(CKRasterizerContext *rst) {
              }
          }
      }
