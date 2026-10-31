@@ -262,6 +262,7 @@ private:
     CKBOOL Submit(VXPRIMITIVETYPE type, const VertexSource &source, CKDWORD vertexCount,
                   const CKWORD *indices, int indexCount, CKDWORD baseVertex,
                   CKGXBuffer *indexBuffer = NULL, CKDWORD startIndex = 0);
+    void DrawDiagnosticOverlay();
     void TraceDraw(const char *label, VXPRIMITIVETYPE type, const VertexSource &source,
                    CKDWORD vertexCount, int indexCount, CKDWORD baseVertex, bool arrays, bool staged);
     CKBOOL CallDisplayList(CKGXBuffer &indexBuffer, VXPRIMITIVETYPE type, CKDWORD startIndex, int indexCount,
@@ -382,6 +383,7 @@ private:
     CKDWORD m_Trace3DDraws;
     CKDWORD m_TraceBig3DDraws;
     CKDWORD m_TraceClears;
+    char m_DiagLines[5][48];
 };
 
 #endif // CKGXRASTERIZER_H

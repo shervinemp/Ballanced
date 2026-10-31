@@ -65,6 +65,16 @@ namespace wiisystem
         // controllable without holding the remote near a strained angle.
         float g_TiltSensitivity = 0.7f;
         bool g_DisplayLists = true;
+        bool g_VertexArrays = true;
+        bool g_Lighting = true;
+        bool g_Textures = true;
+        bool g_Fog = true;
+        bool g_AlphaTest = true;
+        bool g_Cull = true;
+        bool g_DepthTest = true;
+        bool g_DiagnosticOverlay = false;
+        int g_DiagnosticMode = 0;
+        int g_DiagnosticHold = 0;
         wiisystem::TraceCallback g_TraceCallback = NULL;
 
         // Where MEM2 started before the heap reached it: libogc's sbrk moves the
@@ -651,6 +661,133 @@ namespace wiisystem
         g_DisplayLists = enabled;
     }
 
+    bool GetVertexArrays()
+    {
+        return g_VertexArrays;
+    }
+
+    void SetVertexArrays(bool enabled)
+    {
+        g_VertexArrays = enabled;
+    }
+
+    bool GetLighting()
+    {
+        return g_Lighting;
+    }
+
+    void SetLighting(bool enabled)
+    {
+        g_Lighting = enabled;
+    }
+
+    bool GetTextures()
+    {
+        return g_Textures;
+    }
+
+    void SetTextures(bool enabled)
+    {
+        g_Textures = enabled;
+    }
+
+    bool GetFog()
+    {
+        return g_Fog;
+    }
+
+    void SetFog(bool enabled)
+    {
+        g_Fog = enabled;
+    }
+
+    bool GetAlphaTest()
+    {
+        return g_AlphaTest;
+    }
+
+    void SetAlphaTest(bool enabled)
+    {
+        g_AlphaTest = enabled;
+    }
+
+    bool GetCull()
+    {
+        return g_Cull;
+    }
+
+    void SetCull(bool enabled)
+    {
+        g_Cull = enabled;
+    }
+
+    bool GetDepthTest()
+    {
+        return g_DepthTest;
+    }
+
+    void SetDepthTest(bool enabled)
+    {
+        g_DepthTest = enabled;
+    }
+
+    bool GetDiagnosticOverlay()
+    {
+        return g_DiagnosticOverlay;
+    }
+
+    void SetDiagnosticOverlay(bool enabled)
+    {
+        g_DiagnosticOverlay = enabled;
+    }
+
+    int GetDiagnosticMode()
+    {
+        return g_DiagnosticMode;
+    }
+
+    void SetDiagnosticMode(int mode)
+    {
+        if (mode < 0)
+            mode = 0;
+        if (mode > 8)
+            mode = 8;
+        g_DiagnosticMode = mode;
+
+        // 0: all on. 1: vertex arrays off. 2: textures off. 3: lighting off.
+        // 4: fog off. 5: alpha test off. 6: culling off. 7: depth test off.
+        // 8: all off.
+        g_DisplayLists = mode != 8;
+        g_VertexArrays = mode != 1 && mode != 8;
+        g_Textures = mode != 2 && mode != 8;
+        g_Lighting = mode != 3 && mode != 8;
+        g_Fog = mode != 4 && mode != 8;
+        g_AlphaTest = mode != 5 && mode != 8;
+        g_Cull = mode != 6 && mode != 8;
+        g_DepthTest = mode != 7 && mode != 8;
+
+        Trace("diagnostic mode %d: arrays %d textures %d lighting %d fog %d alpha %d cull %d depth %d",
+              mode, g_VertexArrays ? 1 : 0, g_Textures ? 1 : 0, g_Lighting ? 1 : 0, g_Fog ? 1 : 0,
+              g_AlphaTest ? 1 : 0, g_Cull ? 1 : 0, g_DepthTest ? 1 : 0);
+    }
+
+    void PollDiagnosticMode()
+    {
+        const bool wiiDown =
+            (WPAD_ButtonsHeld(0) & (WPAD_BUTTON_MINUS | WPAD_CLASSIC_BUTTON_MINUS)) != 0;
+        const bool gamecubeDown = (PAD_ButtonsHeld(0) & PAD_TRIGGER_Z) != 0;
+        if (!wiiDown && !gamecubeDown)
+        {
+            g_DiagnosticHold = 0;
+            return;
+        }
+        if (++g_DiagnosticHold >= 60)
+        {
+            g_DiagnosticHold = -600; // do not repeat while the button stays down
+            SetDiagnosticMode((g_DiagnosticMode + 1) % 9);
+        }
+    }
+
     void SetTiltSensitivity(float sensitivity)
     {
         if (sensitivity < 0.1f)
@@ -970,6 +1107,41 @@ namespace wiisystem
             *used = inUse;
         if (available)
             *available = (u32)info.fordblks + arena1 + arena2;
+    }
+
+    // A console starts with whatever the Homebrew Channel or the previous
+    // title left in RAM, while Dolphin starts with zeros. Fill the free heap
+    // with a byte pattern so an uninitialised read shows up in the emulator
+    // too. Blocks are allocated first, then filled and freed, so the pattern
+    // stays in the memory the game is about to receive.
+    void PoisonFreeMemory(unsigned char value)
+    {
+        const u32 kReserve = 4u << 20; // leave room for the allocator itself
+        void *blocks[128];
+        int count = 0;
+
+        u32 used = 0, available = 0;
+        GetMemoryStatus(&used, &available);
+        u32 remaining = available > kReserve ? available - kReserve : 0;
+        while (remaining >= (256u << 10) && count < (int)(sizeof(blocks) / sizeof(blocks[0])))
+        {
+            const u32 size = remaining > (8u << 20) ? (8u << 20) : remaining;
+            void *block = malloc(size);
+            if (!block)
+            {
+                remaining >>= 1;
+                continue;
+            }
+            memset(block, value, size);
+            blocks[count++] = block;
+            remaining -= size;
+        }
+
+        for (int i = count - 1; i >= 0; --i)
+            free(blocks[i]);
+
+        Trace("heap poison: 0x%02x after %u blocks, %u KB free", value, (unsigned)count,
+              (unsigned)(available >> 10));
     }
 
     void SetPointer(bool visible, float x, float y, float angle)

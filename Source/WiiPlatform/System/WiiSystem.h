@@ -74,6 +74,32 @@ namespace wiisystem
     bool GetDisplayLists();
     void SetDisplayLists(bool enabled);
 
+    // Diagnosis switches from [Wii] in Player.ini.  The defaults leave the
+    // renderer alone; turning one off isolates a hardware-only difference.
+    bool GetVertexArrays();
+    void SetVertexArrays(bool enabled);
+    bool GetLighting();
+    void SetLighting(bool enabled);
+    bool GetTextures();
+    void SetTextures(bool enabled);
+    bool GetFog();
+    void SetFog(bool enabled);
+    bool GetAlphaTest();
+    void SetAlphaTest(bool enabled);
+    bool GetCull();
+    void SetCull(bool enabled);
+    bool GetDepthTest();
+    void SetDepthTest(bool enabled);
+    bool GetDiagnosticOverlay();
+    void SetDiagnosticOverlay(bool enabled);
+
+    // Cycle the diagnosis switches while the game runs: hold '-' on a Wii
+    // Remote or Z on a GameCube controller. Mode 0 leaves everything on; each
+    // step turns one hardware path off, and mode 8 turns them all off.
+    void PollDiagnosticMode();
+    int GetDiagnosticMode();
+    void SetDiagnosticMode(int mode);
+
     // Frame timing: the rasterizer adds how long each frame waited for the GPU
     // to finish and for the TV's vertical blank; the player takes the totals.
     void AddFrameWaits(u64 gpuTicks, u64 vsyncTicks);
@@ -82,6 +108,11 @@ namespace wiisystem
     // Heap bytes in use, and bytes the heap can still hand out (free blocks
     // plus the unclaimed part of the memory arenas it grows into).
     void GetMemoryStatus(u32 *used, u32 *available);
+
+    // Fills the free heap with `value`, so a test catches code that reads
+    // storage it never wrote. A console starts with whatever the previous
+    // program left in memory; Dolphin starts with zeros.
+    void PoisonFreeMemory(unsigned char value);
 
     // Optional one-line diagnostics from the rasterizer and other console
     // services. The player installs a callback that writes them to Player.log.
@@ -112,6 +143,7 @@ namespace wiisystem
         OVERLAY_KEYBOARD = 0, // Owned by the input manager
         OVERLAY_NOTICE,       // Owned by the input manager
         OVERLAY_HOME_MENU,    // Owned by the HOME menu
+        OVERLAY_DIAGNOSTIC,   // Owned by the rasterizer when enabled
         OVERLAY_LAYER_COUNT
     };
 

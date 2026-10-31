@@ -6,6 +6,7 @@
 #include <ogc/lwp_watchdog.h>
 
 #include <malloc.h>
+#include <stdio.h>
 #include <string.h>
 
 namespace
@@ -75,6 +76,7 @@ CKGXRasterizerContext::CKGXRasterizerContext(CKRasterizerDriver *driver)
       m_TraceClears(0)
 {
     m_FrameBuffers[0] = m_FrameBuffers[1] = NULL;
+    memset(m_DiagLines, 0, sizeof(m_DiagLines));
     ForgetAppliedState();
     memset(m_StageStates, 0, sizeof(m_StageStates));
     memset(m_StageSetMasks, 0, sizeof(m_StageSetMasks));
@@ -389,6 +391,8 @@ CKBOOL CKGXRasterizerContext::BackToFront(CKBOOL vsync)
     (void)vsync;
     if (!CanWork())
         return FALSE;
+    if (wiisystem::GetDiagnosticOverlay())
+        wiisystem::PollDiagnosticMode();
     if (m_Phase == PHASE_SCENE)
     {
         Diag(CKRST_DIAG_REJECT_SCENE_STATE);
@@ -399,6 +403,7 @@ CKBOOL CKGXRasterizerContext::BackToFront(CKBOOL vsync)
 
     DrawOverlay();
     DrawPointer();
+    DrawDiagnosticOverlay();
 
     // Readbacks see the finished picture before the copy clears the EFB.
     if (m_Readbacks.Size() > 0)
@@ -436,6 +441,23 @@ CKBOOL CKGXRasterizerContext::BackToFront(CKBOOL vsync)
                          frameNumber, m_FrameDrawCalls, m_FramePrimitives, m_Frame3DDraws, m_Frame2DDraws,
                          m_FrameArrayDraws, m_FrameStagedDraws, m_FrameDirectDraws,
                          m_FrameDisplayListCalls, m_FrameIndexedVertices, m_DisplayListBytes, m_FrameTextureUploads, m_FrameBufferUploads);
+
+    if (wiisystem::GetDiagnosticOverlay())
+    {
+        snprintf(m_DiagLines[0], sizeof(m_DiagLines[0]), "M%d 3D %u AR %u DL %u DIR %u",
+                 wiisystem::GetDiagnosticMode(), m_Frame3DDraws, m_FrameArrayDraws,
+                 m_FrameDisplayListCalls, m_FrameDirectDraws);
+        snprintf(m_DiagLines[1], sizeof(m_DiagLines[1]), "2D %u TEX %u IDX %u", m_Frame2DDraws,
+                 m_FrameTextureUploads, m_FrameIndexedVertices);
+        snprintf(m_DiagLines[2], sizeof(m_DiagLines[2]), "DL %d VA %d L %d T %d",
+                 wiisystem::GetDisplayLists() ? 1 : 0, wiisystem::GetVertexArrays() ? 1 : 0,
+                 wiisystem::GetLighting() ? 1 : 0, wiisystem::GetTextures() ? 1 : 0);
+        snprintf(m_DiagLines[3], sizeof(m_DiagLines[3]), "F %d A %d C %d Z %d",
+                 wiisystem::GetFog() ? 1 : 0, wiisystem::GetAlphaTest() ? 1 : 0,
+                 wiisystem::GetCull() ? 1 : 0, wiisystem::GetDepthTest() ? 1 : 0);
+        snprintf(m_DiagLines[4], sizeof(m_DiagLines[4]), "HOLD - OR Z: MODE");
+    }
+
     ++m_Stats.FrameNumber;
     m_Stats.DrawCalls = m_FrameDrawCalls;
     m_Stats.Primitives = m_FramePrimitives;

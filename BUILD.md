@@ -380,7 +380,7 @@ Every half minute `Player.log` records the frame rate, how each frame splits bet
 
 ### When something goes wrong on the console
 
-`Player.log` next to `boot.dol` records loading errors (for example missing plugin GUIDs) and the periodic frame time and memory figures. The `frame N:` lines also show how many draws used GX arrays, direct vertices and display lists. If 3D geometry is missing, put this in `Player.ini` to compare the direct array path without rebuilding:
+`Player.log` next to `boot.dol` records loading errors (for example missing plugin GUIDs) and the periodic frame time and memory figures. The `frame N:` lines also show how many draws used GX arrays, direct vertices and display lists. On an NTFS install the game reads `[Wii]` from `Player.ini` in the game folder (where it is easy to edit) as well as the SD copy, and draws a small block-font panel when `DiagnosticOverlay = 1`: 3D/2D draw counts, array/display-list/direct counts, indexed vertices, texture uploads, and the active path switches. If 3D geometry is missing, turn the switches off one at a time to find the hardware path at fault, or start with all of them off:
 
 ```ini
 [Wii]

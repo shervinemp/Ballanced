@@ -59,6 +59,33 @@ namespace
         GX_Color1u32(color);
         GX_End();
     }
+
+    // A 3x5 block font for the diagnostic panel. Solid quads need no texture,
+    // which keeps the panel readable while the 2D text path is diagnosed.
+    const char kDiagChars[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ -./:?";
+    const u8 kDiagGlyphs[][5] = {
+        {7, 5, 5, 5, 7}, {2, 6, 2, 2, 7}, {7, 1, 7, 4, 7}, {7, 1, 7, 1, 7}, {5, 5, 7, 1, 1},
+        {7, 4, 7, 1, 7}, {7, 4, 7, 5, 7}, {7, 1, 1, 2, 2}, {7, 5, 7, 5, 7}, {7, 5, 7, 1, 7},
+        {7, 5, 7, 5, 5}, {6, 5, 6, 5, 6}, {7, 4, 4, 4, 7}, {6, 5, 5, 5, 6}, {7, 4, 7, 4, 7},
+        {7, 4, 7, 4, 4}, {7, 4, 5, 5, 7}, {5, 5, 7, 5, 5}, {7, 2, 2, 2, 7}, {1, 1, 1, 5, 7},
+        {5, 5, 6, 5, 5}, {4, 4, 4, 4, 7}, {5, 7, 7, 5, 5}, {6, 5, 5, 5, 5}, {7, 5, 5, 5, 7},
+        {7, 5, 7, 4, 4}, {7, 5, 5, 7, 1}, {7, 5, 7, 6, 5}, {7, 4, 7, 1, 7}, {7, 2, 2, 2, 2},
+        {5, 5, 5, 5, 7}, {5, 5, 5, 5, 2}, {5, 5, 7, 7, 5}, {5, 5, 2, 5, 5}, {5, 5, 2, 2, 2},
+        {7, 1, 2, 4, 7}, {0, 0, 0, 0, 0}, {0, 0, 7, 0, 0}, {0, 0, 0, 0, 2}, {1, 1, 2, 4, 4},
+        {0, 2, 0, 2, 0}, {7, 1, 2, 0, 2},
+    };
+
+    const u8 *DiagGlyph(char c)
+    {
+        if (c >= 'a' && c <= 'z')
+            c = (char)(c - 'a' + 'A');
+        for (int i = 0; kDiagChars[i]; ++i)
+        {
+            if (kDiagChars[i] == c)
+                return kDiagGlyphs[i];
+        }
+        return kDiagGlyphs[sizeof(kDiagChars) - 2]; // '?'
+    }
     u8 GXPrimitive(VXPRIMITIVETYPE type)
     {
         switch (type)
@@ -410,15 +437,17 @@ CKBOOL CKGXRasterizerContext::Submit(VXPRIMITIVETYPE type, const VertexSource &s
 
     // Engine memory drawn with indices that reuse its vertices: staged as arrays.
     VertexSource stagedSource;
-    const bool staged = !source.Buffer && indices && baseVertex == 0 && vertexCount >= kMinStagedVertices &&
-                        vertexCount <= 0x10000 && (CKDWORD)count > vertexCount &&
+    const bool staged = wiisystem::GetVertexArrays() && !source.Buffer && indices && baseVertex == 0 &&
+                        vertexCount >= kMinStagedVertices && vertexCount <= 0x10000 &&
+                        (CKDWORD)count > vertexCount &&
                         StageVertices(source, vertexCount, sendNormal, texcoordSets, stagedSource);
     const VertexSource &vertices = staged ? stagedSource : source;
 
     // Vertex buffer and staged colours are already RGBA. GX arrays take an
     // 8-bit stride and 16-bit indices.
     const bool rgbaColors = source.Buffer != NULL || staged;
-    const bool arrays = staged || (source.Buffer && source.PositionStride <= 255 && vertexCount <= 0x10000);
+    const bool arrays = wiisystem::GetVertexArrays() &&
+                        (staged || (source.Buffer && source.PositionStride <= 255 && vertexCount <= 0x10000));
     const u8 input = arrays ? GX_INDEX16 : GX_DIRECT;
 
     if (pretransformed)
@@ -844,6 +873,65 @@ void CKGXRasterizerContext::DrawOverlay()
 }
 
 // The Wii Remote pointer, drawn over the picture while the game shows its cursor.
+void CKGXRasterizerContext::DrawDiagnosticOverlay()
+{
+    if (!wiisystem::GetDiagnosticOverlay() || !m_DiagLines[0][0])
+        return;
+
+    GX_SetViewport(0.0f, 0.0f, (f32)m_Width, (f32)m_Height, 0.0f, 1.0f);
+    GX_SetScissor(0, 0, m_Width, m_Height);
+    ApplyTransforms(TRUE);
+    GX_SetNumChans(1);
+    GX_SetChanCtrl(GX_COLOR0A0, GX_DISABLE, GX_SRC_REG, GX_SRC_VTX, GX_LIGHTNULL, GX_DF_NONE, GX_AF_NONE);
+    GX_SetNumTexGens(0);
+    GX_SetNumTevStages(1);
+    GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLOR0A0);
+    GX_SetTevOp(GX_TEVSTAGE0, GX_PASSCLR);
+    GX_SetZMode(GX_FALSE, GX_ALWAYS, GX_FALSE);
+    GX_SetAlphaCompare(GX_ALWAYS, 0, GX_AOP_AND, GX_ALWAYS, 0);
+    GX_SetBlendMode(GX_BM_BLEND, GX_BL_SRCALPHA, GX_BL_INVSRCALPHA, GX_LO_CLEAR);
+    GX_SetColorUpdate(GX_TRUE);
+    GX_SetCullMode(GX_CULL_NONE);
+    GXColor none = {0, 0, 0, 0};
+    GX_SetFog(GX_FOG_NONE, 0.0f, 1.0f, 0.1f, 1.0f, none);
+
+    GX_ClearVtxDesc();
+    GX_SetVtxDesc(GX_VA_POS, GX_DIRECT);
+    GX_SetVtxDesc(GX_VA_CLR0, GX_DIRECT);
+    GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_POS, GX_POS_XYZ, GX_F32, 0);
+    GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_CLR0, GX_CLR_RGBA, GX_RGBA8, 0);
+
+    // 3x5 cells, two pixels between characters and three between lines.
+    const float cw = 4.0f;
+    const float ch = 6.0f;
+    const float glyphWidth = 3.0f * cw;
+    const float linePitch = 5.0f * ch + 4.0f;
+    OverlayQuad(2.0f, 2.0f, 14.0f + 33.0f * (glyphWidth + 2.0f), 8.0f + 5.0f * linePitch,
+                0x000000A0);
+
+    for (int line = 0; line < 5; ++line)
+    {
+        const char *text = m_DiagLines[line];
+        const float y = 6.0f + line * linePitch;
+        for (int i = 0; text[i] && i < 40; ++i)
+        {
+            const u8 *glyph = DiagGlyph(text[i]);
+            const float x = 6.0f + i * (glyphWidth + 2.0f);
+            for (int row = 0; row < 5; ++row)
+            {
+                for (int col = 0; col < 3; ++col)
+                {
+                    if (glyph[row] & (4 >> col))
+                    {
+                        OverlayQuad(x + col * cw, y + row * ch, x + col * cw + cw - 1.0f,
+                                    y + row * ch + ch - 1.0f, 0xFFFFFFFF);
+                    }
+                }
+            }
+        }
+    }
+}
+
 void CKGXRasterizerContext::DrawPointer()
 {
     float x, y, angle;

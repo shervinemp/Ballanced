@@ -117,20 +117,69 @@ int main(int argc, char **argv)
     config.LoadFromIni();
     XString iniPath;
     const bool haveIni = config.ResolvePath(eConfigPath, iniPath);
+    // The [Wii] section can also sit next to the game data. On an NTFS install
+    // the SD copy wins the config load above, but the game folder is the one
+    // the person at the PC can edit, and the drive is mounted read-only, so it
+    // cannot shadow a diagnostic set there.
+    XString gameIni = gamePath;
+    gameIni << "Player.ini";
+    const bool haveGameIni = utils::FileOrDirectoryExists(gameIni.CStr());
+    const char *optionIni = haveGameIni ? gameIni.CStr() : iniPath.CStr();
+    const bool haveOptions = haveGameIni || haveIni;
     // Tilt controls are on unless Player.ini turns them off.
     bool tilt = true;
-    if (haveIni && utils::IniGetBoolean("Wii", "TiltControls", tilt, iniPath.CStr()))
+    if (haveOptions && utils::IniGetBoolean("Wii", "TiltControls", tilt, optionIni))
         wiisystem::SetTiltControls(tilt);
     // Percentage of the tuned tilt response: lower needs more tilt, higher
     // reacts sooner.  70 keeps the ball comfortable without strained wrists.
     int tiltSensitivity = 70;
-    if (haveIni && utils::IniGetInteger("Wii", "TiltSensitivity", tiltSensitivity, iniPath.CStr()))
+    if (haveOptions && utils::IniGetInteger("Wii", "TiltSensitivity", tiltSensitivity, optionIni))
         wiisystem::SetTiltSensitivity(tiltSensitivity / 100.0f);
     // Pre-recorded index streams are on by default; this lets a console test
     // compare the direct array path without a rebuild.
     bool displayLists = true;
-    if (haveIni && utils::IniGetBoolean("Wii", "DisplayLists", displayLists, iniPath.CStr()))
+    if (haveOptions && utils::IniGetBoolean("Wii", "DisplayLists", displayLists, optionIni))
         wiisystem::SetDisplayLists(displayLists);
+    // Diagnosis switches: each one replaces one hardware path with a simpler
+    // one, so a console run can say which path is at fault. The defaults leave
+    // the renderer alone.
+    bool vertexArrays = true;
+    if (haveOptions && utils::IniGetBoolean("Wii", "VertexArrays", vertexArrays, optionIni))
+        wiisystem::SetVertexArrays(vertexArrays);
+    bool lighting = true;
+    if (haveOptions && utils::IniGetBoolean("Wii", "Lighting", lighting, optionIni))
+        wiisystem::SetLighting(lighting);
+    bool textures = true;
+    if (haveOptions && utils::IniGetBoolean("Wii", "Textures", textures, optionIni))
+        wiisystem::SetTextures(textures);
+    bool fog = true;
+    if (haveOptions && utils::IniGetBoolean("Wii", "Fog", fog, optionIni))
+        wiisystem::SetFog(fog);
+    bool alphaTest = true;
+    if (haveOptions && utils::IniGetBoolean("Wii", "AlphaTest", alphaTest, optionIni))
+        wiisystem::SetAlphaTest(alphaTest);
+    bool cull = true;
+    if (haveOptions && utils::IniGetBoolean("Wii", "Cull", cull, optionIni))
+        wiisystem::SetCull(cull);
+    bool depthTest = true;
+    if (haveOptions && utils::IniGetBoolean("Wii", "DepthTest", depthTest, optionIni))
+        wiisystem::SetDepthTest(depthTest);
+    // The game starts with the panel on so a console without a writable SD
+    // card still shows the diagnosis; Player.ini can turn it off.
+    bool diagnosticOverlay = true;
+    if (haveOptions)
+        utils::IniGetBoolean("Wii", "DiagnosticOverlay", diagnosticOverlay, optionIni);
+    wiisystem::SetDiagnosticOverlay(diagnosticOverlay);
+    // The diagnosis panel starts from the normal renderer and cycles with the
+    // button, so a stale Player.ini cannot change which mode is under test.
+    if (wiisystem::GetDiagnosticOverlay())
+        wiisystem::SetDiagnosticMode(0);
+    // Test hook: a console's memory is not zeroed like Dolphin's. Filling the
+    // free heap makes reads of storage nobody wrote show up in the emulator.
+    bool poisonMemory = false;
+    if (haveOptions && utils::IniGetBoolean("Wii", "PoisonMemory", poisonMemory, optionIni) &&
+        poisonMemory)
+        wiisystem::PoisonFreeMemory(0xFF);
     // The TV picture has one mode; desktop window settings do not apply.
     config.driver = 0;
     config.width = wiisystem::GetRenderWidth();
@@ -169,7 +218,14 @@ int main(int argc, char **argv)
         CLogger::Get().Info("Storage: %s", wiisystem::GetStorageReport());
     if (*wiisystem::GetNtfsLog())
         CLogger::Get().Info("NTFS: %s", wiisystem::GetNtfsLog());
-    ConfigurePhysicsShapes(haveIni, iniPath.CStr(), gamePath);
+    CLogger::Get().Info("Wii options from %s: display lists %d, vertex arrays %d, lighting %d, "
+                        "textures %d, fog %d, alpha test %d, cull %d, depth %d, overlay %d",
+                        optionIni, wiisystem::GetDisplayLists() ? 1 : 0,
+                        wiisystem::GetVertexArrays() ? 1 : 0, wiisystem::GetLighting() ? 1 : 0,
+                        wiisystem::GetTextures() ? 1 : 0, wiisystem::GetFog() ? 1 : 0,
+                        wiisystem::GetAlphaTest() ? 1 : 0, wiisystem::GetCull() ? 1 : 0,
+                        wiisystem::GetDepthTest() ? 1 : 0, wiisystem::GetDiagnosticOverlay() ? 1 : 0);
+    ConfigurePhysicsShapes(haveOptions, optionIni, gamePath);
 
     XString cmoPath;
     if (!config.ResolvePath(eCmoPath, cmoPath) || !utils::FileOrDirectoryExists(cmoPath.CStr()))
@@ -204,7 +260,7 @@ int main(int argc, char **argv)
         {
             // A script can play the game for benchmarks (AutoplayScript.h).
             char autoplay[256];
-            if (haveIni && utils::IniGetString("Wii", "Autoplay", autoplay, sizeof(autoplay), iniPath.CStr()) &&
+            if (haveOptions && utils::IniGetString("Wii", "Autoplay", autoplay, sizeof(autoplay), optionIni) &&
                 autoplay[0])
                 player.LoadAutoplay(utils::JoinPath(gamePath, autoplay).CStr());
             player.Run();

@@ -2,6 +2,8 @@
 
 #include "CKGXRasterizer.h"
 
+#include "WiiSystem.h"
+
 #include <math.h>
 #include <string.h>
 
@@ -383,8 +385,10 @@ void CKGXRasterizerContext::ApplyLights()
 void CKGXRasterizerContext::ApplyChannels(const VertexSource &source, CKBOOL pretransformed, CKBOOL *litOut)
 {
     const CKBOOL hasNormals = !pretransformed && (source.Format & CKRST_DP_LIGHT) && source.Normal;
-    const CKBOOL lighting = m_RenderStates[VXRENDERSTATE_LIGHTING] && hasNormals;
-    const CKBOOL vertexColor = source.Diffuse != NULL;
+    const CKBOOL lighting = wiisystem::GetLighting() && m_RenderStates[VXRENDERSTATE_LIGHTING] && hasNormals;
+    // Without lighting, draw white so a diagnosis cannot hide behind black
+    // vertex colours.
+    const CKBOOL vertexColor = wiisystem::GetLighting() && source.Diffuse != NULL;
 
     if (!lighting)
     {
@@ -501,7 +505,10 @@ int CKGXRasterizerContext::ApplyTextureStages(const VertexSource &source, CKBOOL
 
     int texGens = 0;
     bool anyStage = false;
-    for (int s = 0; s < CKRST_MAX_TEXTURE_STAGES && tev.Stage < 15; ++s)
+    // With textures off, the loop adds nothing and the pass-through below
+    // outputs the lit/unlit diffuse colour.
+    const int stageLimit = wiisystem::GetTextures() ? CKRST_MAX_TEXTURE_STAGES : 0;
+    for (int s = 0; s < stageLimit && tev.Stage < 15; ++s)
     {
         const CKDWORD *st = m_StageStates[s];
         const uint64_t setMask = m_StageSetMasks[s];
@@ -831,8 +838,10 @@ void CKGXRasterizerContext::ApplyPixelState(CKBOOL pretransformed)
     const bool known = applied.PixelValid;
     applied.PixelValid = true;
 
-    const u8 zMode[3] = {(u8)(rs[VXRENDERSTATE_ZENABLE] ? GX_TRUE : GX_FALSE), CompareFunction(rs[VXRENDERSTATE_ZFUNC]),
-                         (u8)(rs[VXRENDERSTATE_ZWRITEENABLE] ? GX_TRUE : GX_FALSE)};
+    const bool depthTest = wiisystem::GetDepthTest();
+    const u8 zMode[3] = {(u8)(depthTest && rs[VXRENDERSTATE_ZENABLE] ? GX_TRUE : GX_FALSE),
+                         depthTest ? CompareFunction(rs[VXRENDERSTATE_ZFUNC]) : (u8)GX_ALWAYS,
+                         (u8)(depthTest && rs[VXRENDERSTATE_ZWRITEENABLE] ? GX_TRUE : GX_FALSE)};
     if (!known || memcmp(applied.ZMode, zMode, sizeof(zMode)) != 0)
     {
         GX_SetZMode(zMode[0], zMode[1], zMode[2]);
@@ -841,7 +850,7 @@ void CKGXRasterizerContext::ApplyPixelState(CKBOOL pretransformed)
 
     // Depth must be tested after the TEV when alpha testing, or rejected
     // pixels would still write depth.
-    const CKBOOL alphaTest = rs[VXRENDERSTATE_ALPHATESTENABLE] != 0;
+    const CKBOOL alphaTest = wiisystem::GetAlphaTest() && rs[VXRENDERSTATE_ALPHATESTENABLE] != 0;
     const u8 alphaCompare[3] = {(u8)(alphaTest ? CompareFunction(rs[VXRENDERSTATE_ALPHAFUNC]) : GX_ALWAYS),
                                 (u8)(alphaTest ? (rs[VXRENDERSTATE_ALPHAREF] & 0xFF) : 0),
                                 (u8)(alphaTest ? GX_FALSE : GX_TRUE)};
@@ -878,7 +887,9 @@ void CKGXRasterizerContext::ApplyPixelState(CKBOOL pretransformed)
 
     // Both APIs see clockwise triangles as front facing.
     CKDWORD cull = rs[VXRENDERSTATE_CULLMODE];
-    if (rs[VXRENDERSTATE_INVERSEWINDING])
+    if (!wiisystem::GetCull())
+        cull = VXCULL_NONE;
+    else if (rs[VXRENDERSTATE_INVERSEWINDING])
         cull = (cull == VXCULL_CW) ? VXCULL_CCW : (cull == VXCULL_CCW ? VXCULL_CW : cull);
     const u8 cullMode = cull == VXCULL_CCW ? GX_CULL_BACK : (cull == VXCULL_CW ? GX_CULL_FRONT : GX_CULL_NONE);
     if (!known || applied.Cull != cullMode)
@@ -910,7 +921,8 @@ void CKGXRasterizerContext::ApplyPixelState(CKBOOL pretransformed)
     const VxMatrix &p = m_Matrices[CKRSTMatrixSlot(VXMATRIX_PROJECTION)];
     const bool perspective = p[3][3] == 0.0f && p[2][2] != 0.0f && p[2][2] != 1.0f;
     const bool orthographic = p[2][3] == 0.0f && p[3][3] != 0.0f && p[2][2] != 0.0f;
-    if (!pretransformed && rs[VXRENDERSTATE_FOGENABLE] && fogMode != VXFOG_NONE && (perspective || orthographic))
+    if (!pretransformed && wiisystem::GetFog() && rs[VXRENDERSTATE_FOGENABLE] && fogMode != VXFOG_NONE &&
+        (perspective || orthographic))
     {
         const float zNear = -p[3][2] / p[2][2];
         const float zFar = perspective ? p[2][2] * zNear / (p[2][2] - 1.0f) : (p[3][3] - p[3][2]) / p[2][2];
