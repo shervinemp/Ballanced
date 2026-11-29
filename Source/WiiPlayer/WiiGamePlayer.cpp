@@ -582,8 +582,14 @@ int WiiGamePlayer::ExecutePlayerCommand(const TTPlayerCommand &command)
         return 1;
 
     case TT_PLAYER_COMMAND_CMO_RESTART:
-        if (m_GameInfo && !Load(m_GameInfo->fileName))
-            m_Running = false;
+        if (m_GameInfo)
+        {
+            /* Load() deletes m_GameInfo and then copies from the filename
+             * it was passed, so copy the name out of the old object first. */
+            XString fileName(m_GameInfo->fileName);
+            if (!Load(fileName.CStr()))
+                m_Running = false;
+        }
         return 1;
 
     case TT_PLAYER_COMMAND_CMO_LOAD:
