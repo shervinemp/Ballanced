@@ -147,7 +147,11 @@ void CKGXRasterizerContext::InitVideo()
     GX_SetDispCopyDst(m_Mode->fbWidth, xfbHeight);
     GX_SetCopyFilter(m_Mode->aa, m_Mode->sample_pattern, GX_TRUE, m_Mode->vfilter);
     GX_SetFieldMode(m_Mode->field_rendering, (m_Mode->viHeight == 2 * m_Mode->xfbHeight) ? GX_ENABLE : GX_DISABLE);
-    GX_SetPixelFmt(m_Mode->aa ? GX_PF_RGB565_Z16 : GX_PF_RGB8_Z24, GX_ZC_LINEAR);
+    // The VI mode's aa flag is the display copy filter, not a request for an
+    // antialiased EFB.  RGB565_Z16 halves the depth buffer to 16 bits; the
+    // level's distant geometry needs the 24-bit Z buffer.  The copy filter
+    // below still uses the mode's aa flag.
+    GX_SetPixelFmt(GX_PF_RGB8_Z24, GX_ZC_LINEAR);
     GX_SetDispCopyGamma(GX_GM_1_0);
     GX_SetCullMode(GX_CULL_NONE);
     GX_SetDither(GX_ENABLE);
@@ -303,12 +307,23 @@ CKBOOL CKGXRasterizerContext::Clear(CKDWORD flags, CKDWORD color, float z, CKDWO
     const CKBOOL clearDepth = (flags & CKRST_CTXCLEAR_DEPTH) != 0;
     if (!clearColor && !clearDepth)
         return TRUE;
+
+    // The first clear of a frame can use the hardware EFB copy clear.  It
+    // writes the true far depth value; a screen-space clear quad's z goes
+    // through the orthographic projection, which does not map to the same
+    // depth as the perspective scene on the console.
+    if (!m_FrameOpen)
+    {
+        GXColor black = {0, 0, 0, 255};
+        GX_SetCopyClear(black, GX_MAX_Z24);
+        GX_CopyDisp(m_FrameBuffers[m_FrameBuffer], GX_TRUE);
+    }
     if (clearDepth && m_TraceClears < 12)
     {
         const int width = m_Target ? m_TargetWidth : m_Width;
         const int height = m_Target ? m_TargetHeight : m_Height;
-        wiisystem::Trace("clear %u: depth=1 color=%d z=%.3f rects=%d target=%dx%d viewport=%d,%d %dx%d",
-                         m_TraceClears, clearColor ? 1 : 0, z, rectCount, width, height,
+        wiisystem::Trace("clear %u: depth=%d color=%d z=%.3f rects=%d target=%dx%d viewport=%d,%d %dx%d",
+                         m_TraceClears, clearDepth ? 1 : 0, clearColor ? 1 : 0, z, rectCount, width, height,
                          (int)m_Viewport.ViewX, (int)m_Viewport.ViewY,
                          (int)m_Viewport.ViewWidth, (int)m_Viewport.ViewHeight);
         ++m_TraceClears;
@@ -316,6 +331,14 @@ CKBOOL CKGXRasterizerContext::Clear(CKDWORD flags, CKDWORD color, float z, CKDWO
 
     // GX only clears while copying the EFB out, so draw the clear instead.
     const int count = rectCount > 0 ? rectCount : 1;
+    const int targetWidth = m_Target ? m_TargetWidth : m_Width;
+    const int targetHeight = m_Target ? m_TargetHeight : m_Height;
+    bool fullTarget = rectCount == 0;
+    if (rectCount == 1 && rects)
+    {
+        fullTarget = rects[0].left <= 0 && rects[0].top <= 0 &&
+                     rects[0].right >= targetWidth && rects[0].bottom >= targetHeight;
+    }
     for (int i = 0; i < count; ++i)
     {
         float x0, y0, x1, y1;
@@ -335,7 +358,7 @@ CKBOOL CKGXRasterizerContext::Clear(CKDWORD flags, CKDWORD color, float z, CKDWO
         }
         if (x1 <= x0 || y1 <= y0)
             continue;
-        DrawScreenQuad(x0, y0, x1, y1, z, color, clearColor, clearDepth);
+        DrawScreenQuad(x0, y0, x1, y1, z, color, clearColor, clearDepth && !fullTarget);
         ++m_FrameClears;
     }
     m_FrameOpen = TRUE;
